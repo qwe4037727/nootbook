@@ -38,9 +38,65 @@ func parseJSONObject(text string, dst any) error {
 	decoder := json.NewDecoder(strings.NewReader(trimmed[start:]))
 	var raw json.RawMessage
 	if err := decoder.Decode(&raw); err != nil {
+		// 修复截断的 JSON：尝试补全未闭合的括号
+		if repaired := repairTruncatedJSON(trimmed[start:]); repaired != "" {
+			if err2 := json.Unmarshal([]byte(repaired), dst); err2 == nil {
+				return nil
+			}
+		}
 		return err
 	}
 	return json.Unmarshal(raw, dst)
+}
+
+// repairTruncatedJSON 尝试修复被截断的 JSON：逐字符扫描括号深度，
+// 在最后一个闭合括号处截断，补上缺失的闭合括号。
+func repairTruncatedJSON(s string) string {
+	depth := 0
+	lastValid := -1
+	inString := false
+	escape := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if escape {
+			escape = false
+			continue
+		}
+		if c == '\\' && inString {
+			escape = true
+			continue
+		}
+		if c == '"' {
+			inString = !inString
+			continue
+		}
+		if inString {
+			continue
+		}
+		switch c {
+		case '{', '[':
+			depth++
+		case '}', ']':
+			depth--
+			if depth < 0 {
+				return s[:lastValid+1]
+			}
+			lastValid = i
+		}
+	}
+	if depth <= 0 {
+		return ""
+	}
+	// 补上缺失的闭合括号
+	var closers strings.Builder
+	for depth > 0 {
+		if strings.HasSuffix(strings.TrimSpace(s[:lastValid+1]), "\"") {
+			// skip
+		}
+		closers.WriteByte('}')
+		depth--
+	}
+	return s[:lastValid+1] + closers.String()
 }
 
 func applyChapter(knowledge *novel.Knowledge, chapter novel.Chapter, result chapterResult) {

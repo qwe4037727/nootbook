@@ -57,6 +57,9 @@ func (l *ExtractLauncher) Run(ctx context.Context, token store.ExtractRunToken) 
 			return
 		}
 		client = llm.NewClient(cfg.BaseURL, key, cfg.Model)
+		client.MaxCompletionTokens = 8192 // 深度思考模型需显式调大输出上限，避免 JSON 被截断
+		client.DisableThinking = true
+		client.ResponseFormat = llm.ResponseFormatJSONObject() // 强制 JSON 输出
 	}
 
 	stats := store.ExtractStats{}

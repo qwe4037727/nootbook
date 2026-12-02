@@ -42,7 +42,10 @@ func (l *ExtractLauncher) configuredClient() (*llm.Client, error) {
 	if key == "" || cfg.BaseURL == "" || cfg.Model == "" {
 		return nil, store.ErrExtractConfigMissing
 	}
-	return llm.NewClient(cfg.BaseURL, key, cfg.Model), nil
+	client := llm.NewClient(cfg.BaseURL, key, cfg.Model)
+	client.MaxCompletionTokens = 8192
+	client.DisableThinking = true
+	return client, nil
 }
 
 func (l *ExtractLauncher) extractDraftWithClient(ctx context.Context, client *llm.Client, draft novel.Draft) (novel.Draft, novel.ChangeSet, error) {

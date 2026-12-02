@@ -124,6 +124,9 @@ func (m *Manager) step(ctx context.Context) bool {
 	}
 	key, _ := cfg.EffectiveAPIKey()
 	client := llm.NewClient(cfg.BaseURL, key, cfg.Model)
+	client.MaxCompletionTokens = analysisMaxTokens
+	client.DisableThinking = true // 结构化抽取不需要推理；思考 token 挤占输出预算会导致 JSON 截断
+	client.ResponseFormat = llm.ResponseFormatJSONObject() // 强制上游只输出 JSON 对象，消除 markdown fence / 解释文字
 
 	knowledge, err := m.store.LoadKnowledge()
 	if err != nil {
@@ -242,6 +245,10 @@ func (m *Manager) markFailed(revision int64, message string) bool {
 // 单次模型调用超时：需容纳 llm 客户端的瞬时故障重试窗口
 // （3 次尝试 × 120s 响应头超时 + 退避 + 正文传输，MODEL-01）。
 const analysisCallTimeout = 8 * time.Minute
+
+// analysisMaxTokens 显式调大输出上限：Xing4.1-Preview 等深度思考模型默认上限会截断
+// JSON 输出（finish_reason 不报 length），导致分析结果解码失败。
+const analysisMaxTokens = 8192
 
 func completeWithTimeout(ctx context.Context, client *llm.Client, messages []llm.Message, temperature float64) (llm.Result, error) {
 	callCtx, cancel := context.WithTimeout(ctx, analysisCallTimeout)

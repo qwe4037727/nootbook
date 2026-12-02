@@ -66,6 +66,17 @@ type Client struct {
 	Model   string
 	HTTP    *http.Client
 	Retry   RetryConfig
+	// MaxCompletionTokens 透传给上游 max_completion_tokens（含推理 token）；
+	// <=0 时不发送该字段，交由服务端默认。深度思考模型需显式调大，避免输出被截断。
+	MaxCompletionTokens int
+	// DisableThinking 置 chat_template_kwargs.enable_thinking=false（Xing 文档：
+	// 关闭后不返回思考内容）。结构化抽取等不需要推理的场景应关闭，
+	// 否则思考 token 挤占输出预算导致 JSON 截断。
+	DisableThinking bool
+	// ResponseFormat 置 response_format.type="json_object"（OpenAI 兼容接口），
+	// 强制上游只输出 JSON 对象，消除 markdown fence / 解释文字导致的解析失败。
+	// nil 时不发送该字段，交由服务端默认。
+	ResponseFormat *responseFormat
 	// sleep 用于退避等待，便于测试注入即时返回；nil 时使用默认 ctx 感知实现。
 	sleep func(ctx context.Context, d time.Duration) error
 }
@@ -102,6 +113,15 @@ func (c *Client) retryConfig() RetryConfig {
 	return cfg
 }
 
+// thinkingToggle 返回 chat_template_kwargs（仅关闭思考时非空）；nil 表示沿用模型默认。
+func (c *Client) thinkingToggle() *chatTemplate {
+	if !c.DisableThinking {
+		return nil
+	}
+	falseVal := false
+	return &chatTemplate{EnableThinking: &falseVal}
+}
+
 func (c *Client) sleepFn() func(ctx context.Context, d time.Duration) error {
 	if c.sleep != nil {
 		return c.sleep
@@ -119,11 +139,27 @@ func (c *Client) sleepFn() func(ctx context.Context, d time.Duration) error {
 }
 
 type chatRequest struct {
-	Model         string        `json:"model"`
-	Messages      []Message     `json:"messages"`
-	Temperature   float64       `json:"temperature"`
-	Stream        bool          `json:"stream"`
-	StreamOptions *streamOption `json:"stream_options,omitempty"`
+	Model               string        `json:"model"`
+	Messages            []Message     `json:"messages"`
+	Temperature         float64       `json:"temperature"`
+	Stream              bool          `json:"stream"`
+	StreamOptions       *streamOption `json:"stream_options,omitempty"`
+	MaxCompletionTokens int           `json:"max_completion_tokens,omitempty"`
+	ChatTemplateKwargs *chatTemplate `json:"chat_template_kwargs,omitempty"`
+	ResponseFormat      *responseFormat `json:"response_format,omitempty"`
+}
+
+type responseFormat struct {
+	Type string `json:"type"`
+}
+
+// ResponseFormatJSONObject 返回强制 JSON 输出的 response_format 配置。
+func ResponseFormatJSONObject() *responseFormat {
+	return &responseFormat{Type: "json_object"}
+}
+
+type chatTemplate struct {
+	EnableThinking *bool `json:"enable_thinking,omitempty"`
 }
 
 type streamOption struct {
@@ -238,11 +274,14 @@ func (c *Client) StreamChat(ctx context.Context, messages []Message, temperature
 	}
 
 	body, err := json.Marshal(chatRequest{
-		Model:         c.Model,
-		Messages:      messages,
-		Temperature:   temperature,
-		Stream:        true,
-		StreamOptions: &streamOption{IncludeUsage: true},
+		Model:               c.Model,
+		Messages:            messages,
+		Temperature:         temperature,
+		Stream:              true,
+		StreamOptions:       &streamOption{IncludeUsage: true},
+		MaxCompletionTokens: c.MaxCompletionTokens,
+		ChatTemplateKwargs:  c.thinkingToggle(),
+		ResponseFormat:      c.ResponseFormat,
 	})
 	if err != nil {
 		return Result{}, fmt.Errorf("llm: encode request: %w", err)
@@ -286,10 +325,13 @@ func (c *Client) CompleteChat(ctx context.Context, messages []Message, temperatu
 	}
 
 	body, err := json.Marshal(chatRequest{
-		Model:       c.Model,
-		Messages:    messages,
-		Temperature: temperature,
-		Stream:      false,
+		Model:               c.Model,
+		Messages:            messages,
+		Temperature:         temperature,
+		Stream:              false,
+		MaxCompletionTokens: c.MaxCompletionTokens,
+		ChatTemplateKwargs:  c.thinkingToggle(),
+		ResponseFormat:      c.ResponseFormat,
 	})
 	if err != nil {
 		return Result{}, fmt.Errorf("llm: encode request: %w", err)
