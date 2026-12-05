@@ -14,9 +14,11 @@ import (
 	"sync"
 	"time"
 
+	"novelagent/internal/analysis"
 	"novelagent/internal/agentruntime"
 	"novelagent/internal/continuation"
 	"novelagent/internal/novel"
+	"novelagent/internal/review"
 	"novelagent/internal/store"
 )
 
@@ -34,10 +36,11 @@ type Bus interface {
 }
 
 type Service struct {
-	st   *store.Store
-	log  *slog.Logger
-	bus  Bus
-	cont *continuation.Service
+	st        *store.Store
+	log       *slog.Logger
+	bus       Bus
+	cont      *continuation.Service
+	extractor *analysis.ExtractLauncher
 
 	mu     sync.Mutex
 	cancel context.CancelFunc
@@ -59,6 +62,7 @@ func NewService(st *store.Store, bus Bus, logger *slog.Logger) *Service {
 		log:    logger,
 		bus:    bus,
 		cont:   continuation.NewService(st, logger),
+		extractor: analysis.NewExtractLauncher(st, logger),
 		wake:   make(chan struct{}, 1),
 		epochs: make(map[string]uint64),
 	}
@@ -159,6 +163,12 @@ func (s *Service) Create(req CreateRequest) (novel.Task, error) {
 		if params.ChapterCount > 20 {
 			return novel.Task{}, fmt.Errorf("%w: chapterCount must be 1..20", ErrInvalidTaskRequest)
 		}
+		if params.CommitMode == "" {
+			params.CommitMode = "draft"
+		}
+		if params.CommitMode != "draft" && params.CommitMode != "manual" && params.CommitMode != "auto" {
+			return novel.Task{}, fmt.Errorf("%w: commitMode must be draft, manual, or auto", ErrInvalidTaskRequest)
+		}
 		if strings.TrimSpace(params.Direction) == "" {
 			params.Direction = parsedDirection
 		}
@@ -244,8 +254,62 @@ func (s *Service) Pause(id string) (novel.Task, error) {
 
 func (s *Service) Resume(id string) (novel.Task, error) {
 	// 先让仍在收尾的旧执行代次失效，再重新入队，避免同一任务被两个协程同时推进。
-	if current, err := s.st.GetTask(id); err == nil && current.Status == novel.TaskPaused {
+	current, err := s.st.GetTask(id)
+	if err != nil {
+		return novel.Task{}, err
+	}
+	if current.Status == novel.TaskPaused && current.Kind == novel.TaskKindContinueBatch {
+		var params novel.TaskContinueParams
+		if err := json.Unmarshal(current.Params, &params); err != nil {
+			return novel.Task{}, fmt.Errorf("decode task params: %w", err)
+		}
+		if params.CommitMode == "auto" {
+			s.bumpEpoch(id)
+			updated, err := s.st.ResumeTask(id)
+			if err == nil {
+				s.publish(updated, novel.TaskEventCreated)
+				s.Notify()
+			}
+			return updated, err
+		}
+		var result novel.TaskContinueResult
+		if err := json.Unmarshal(current.Result, &result); err != nil {
+			return novel.Task{}, fmt.Errorf("decode task result: %w", err)
+		}
+		if result.PendingDraftID != "" {
+			draft, err := s.st.LoadDraft(result.PendingDraftID)
+			if err != nil {
+				return novel.Task{}, err
+			}
+			switch draft.Status {
+			case novel.DraftPending:
+				return novel.Task{}, fmt.Errorf("%w: 草稿 %s 尚待确认", store.ErrTaskStateConflict, draft.ID)
+			case novel.DraftCommitted:
+				current.Progress = result.PendingOrdinal + 1
+				result.CommittedCount++
+			case novel.DraftRejected:
+				if n := len(result.DraftIDs); n > 0 && result.DraftIDs[n-1] == draft.ID && len(result.ChapterIDs) >= n {
+					result.DraftIDs = result.DraftIDs[:n-1]
+					result.ChapterIDs = result.ChapterIDs[:len(result.ChapterIDs)-1]
+				}
+			}
+			result.PendingDraftID = ""
+			result.PendingOrdinal = 0
+			payload, err := json.Marshal(result)
+			if err != nil {
+				return novel.Task{}, err
+			}
+			current.Result = payload
+		}
 		s.bumpEpoch(id)
+		if result.PendingDraftID == "" && len(current.Result) > 0 {
+			updated, err := s.st.ResumeTaskProgress(id, current.Progress, current.Result)
+			if err == nil {
+				s.publish(updated, novel.TaskEventCreated)
+				s.Notify()
+			}
+			return updated, err
+		}
 	}
 	updated, err := s.st.ResumeTask(id)
 	if err == nil {
@@ -268,9 +332,17 @@ func (s *Service) epoch(id string) uint64 {
 	return s.epochs[id]
 }
 
+// dropEpoch 在任务进入终态后清理其执行代次，避免 epochs map 随任务数无限增长。
+func (s *Service) dropEpoch(id string) {
+	s.epochMu.Lock()
+	delete(s.epochs, id)
+	s.epochMu.Unlock()
+}
+
 func (s *Service) Cancel(id string) (novel.Task, error) {
 	updated, err := s.st.CancelTask(id)
 	if err == nil {
+		s.dropEpoch(id)
 		s.publish(updated, novel.TaskEventCancelled)
 	}
 	return updated, err
@@ -365,6 +437,35 @@ func (s *Service) runContinueBatch(ctx context.Context, task novel.Task, seq uin
 	baseCount := len(project.Chapters)
 	result, completed, extra := s.resumeState(task, project, params.ChapterCount)
 	totalTokens := result.Tokens
+	if params.CommitMode == "auto" && result.PendingDraftID != "" {
+		draft, err := s.st.LoadDraft(result.PendingDraftID)
+		if err != nil {
+			s.fail(task, result, err)
+			return
+		}
+		committed, err := s.commitBatchDraft(ctx, draft)
+		if err != nil {
+			s.fail(task, result, fmt.Errorf("recover chapter %d commit: %w", result.PendingOrdinal+1, err))
+			return
+		}
+		result.CommittedCount++
+		result.PendingDraftID = ""
+		completed = result.PendingOrdinal + 1
+		result.PendingOrdinal = 0
+		payload, _ := json.Marshal(result)
+		if err := s.st.UpdateTaskProgress(task.ID, completed, payload); err != nil {
+			if errors.Is(err, store.ErrTaskStateConflict) {
+				return
+			}
+			s.fail(task, result, err)
+			return
+		}
+	}
+	baseline, err := s.st.LoadChapters()
+	if err != nil {
+		s.fail(task, result, err)
+		return
+	}
 
 	for i := completed; i < params.ChapterCount; i++ {
 		if halted, status := s.halted(task.ID, seq); halted {
@@ -394,32 +495,68 @@ func (s *Service) runContinueBatch(ctx context.Context, task novel.Task, seq uin
 			s.fail(task, result, err)
 			return
 		}
-		if generated.Group.ID != "" {
-			result.GroupIDs = append(result.GroupIDs, generated.Group.ID)
+		recentTexts := make([]string, 0, len(baseline)+len(extra))
+		for _, ch := range baseline {
+			recentTexts = append(recentTexts, ch.Content)
 		}
-		if err != nil {
-			s.fail(task, result, err)
-			return
+		for _, ch := range extra {
+			recentTexts = append(recentTexts, ch.Content)
 		}
+		var reviewPass bool
 		var content string
-		tokens := 0
-		for _, candidate := range generated.Candidates {
-			tokens += candidate.TotalTokens
-			if candidate.Status == "done" && strings.TrimSpace(candidate.Content) != "" {
-				content = candidate.Content
+		var lastIssues []string
+		for attempt := 0; attempt < 3; attempt++ {
+			if generated.Group.ID != "" {
+				result.GroupIDs = append(result.GroupIDs, generated.Group.ID)
+			}
+			if err != nil {
+				s.fail(task, result, fmt.Errorf("generation attempt %d: %w", attempt+1, err))
+				return
+			}
+			content = ""
+			for _, candidate := range generated.Candidates {
+				totalTokens += candidate.TotalTokens
+				if content == "" && candidate.Status == "done" && strings.TrimSpace(candidate.Content) != "" {
+					content = candidate.Content
+				}
+			}
+			result.Tokens = totalTokens
+			if content == "" {
+				s.fail(task, result, errors.New("模型未返回可用续写内容"))
+				return
+			}
+			rr := review.Review(review.Config{
+				RecentChapters:   recentTexts,
+				Direction:        params.Direction,
+				NGramSize:        8,
+				OverlapThreshold: 0.30,
+				MinDirectionHits: 1,
+			}, content)
+			if rr.Pass {
+				reviewPass = true
 				break
 			}
+			lastIssues = rr.Issues
+			s.log.Warn("review failed, retrying", "task", task.ID, "attempt", attempt+1, "issues", rr.Issues)
+			if attempt < 2 {
+				feedback := "请针对上轮审查问题修订，不要重复原稿。"
+				if attempt == 1 {
+					feedback = "请重新组织本章冲突与解决方式，逐项消除最新审查问题，不要复用原稿结构。"
+				}
+				req.Direction = fmt.Sprintf("%s\n%s问题：%s", params.Direction, feedback, strings.Join(lastIssues, "；"))
+				generated, err = s.cont.GenerateWithExtra(ctx, req, extra)
+			}
 		}
-		totalTokens += tokens
-		if content == "" {
-			s.fail(task, result, errors.New("模型未返回可用续写内容"))
+		if !reviewPass {
+			result.Tokens = totalTokens
+			s.fail(task, result, fmt.Errorf("质量审查连续失败，未创建草稿：%s", strings.Join(lastIssues, "；")))
 			return
 		}
 		if halted, _ := s.halted(task.ID, seq); halted {
 			// 暂停/取消/任务已被新一轮执行接管时，本次调用结果不再落草稿。
 			return
 		}
-		chapterNo := baseCount + len(extra) + 1
+		chapterNo := baseCount + i + 1
 		draft, err := s.st.CreateDraft(store.DraftCreateParams{
 			Title:   novel.DefaultChapterTitle(chapterNo),
 			Content: content,
@@ -431,15 +568,45 @@ func (s *Service) runContinueBatch(ctx context.Context, task novel.Task, seq uin
 		result.DraftIDs = append(result.DraftIDs, draft.ID)
 		result.ChapterIDs = append(result.ChapterIDs, draft.TargetChapterID)
 		result.Tokens = totalTokens
-		extra = append(extra, novel.Chapter{
-			ID:        draft.TargetChapterID,
-			Index:     chapterNo,
-			Title:     draft.Title,
-			Content:   content,
-			CharCount: novel.CountChars(content),
-			Revision:  1,
-			UpdatedAt: time.Now().UTC(),
-		})
+		if params.CommitMode == "auto" || params.CommitMode == "manual" {
+			result.PendingDraftID = draft.ID
+			result.PendingOrdinal = i
+			checkpoint, _ := json.Marshal(result)
+			if err := s.st.UpdateTaskProgress(task.ID, i, checkpoint); err != nil {
+				if errors.Is(err, store.ErrTaskStateConflict) {
+					return
+				}
+				s.fail(task, result, fmt.Errorf("save chapter checkpoint: %w", err))
+				return
+			}
+		}
+		if params.CommitMode == "auto" {
+			committed, err := s.commitBatchDraft(ctx, draft)
+			if err != nil {
+				s.fail(task, result, fmt.Errorf("commit chapter %d draft: %w", chapterNo, err))
+				return
+			}
+			baseline = append(baseline, committed.Chapter)
+			result.CommittedCount++
+			result.PendingDraftID = ""
+			result.PendingOrdinal = 0
+		} else if params.CommitMode == "manual" {
+			if _, err := s.st.PauseTask(task.ID); err != nil && !errors.Is(err, store.ErrTaskStateConflict) {
+				s.log.Warn("pause batch for chapter confirmation", "task", task.ID, "err", err)
+			}
+			return
+		}
+		if params.CommitMode == "draft" {
+			extra = append(extra, novel.Chapter{
+				ID:        draft.TargetChapterID,
+				Index:     chapterNo,
+				Title:     draft.Title,
+				Content:   content,
+				CharCount: novel.CountChars(content),
+				Revision:  1,
+				UpdatedAt: time.Now().UTC(),
+			})
+		}
 		payload, _ := json.Marshal(result)
 		if err := s.st.UpdateTaskProgress(task.ID, i+1, payload); err != nil {
 			if errors.Is(err, store.ErrTaskStateConflict) {
@@ -458,7 +625,22 @@ func (s *Service) runContinueBatch(ctx context.Context, task novel.Task, seq uin
 		s.log.Error("finish task", "task", task.ID, "err", err)
 		return
 	}
+	s.dropEpoch(task.ID)
 	s.publish(updated, novel.TaskEventCompleted)
+}
+
+func (s *Service) commitBatchDraft(ctx context.Context, draft novel.Draft) (store.DraftCommitResult, error) {
+	if draft.Status != novel.DraftCommitted && draft.ChangeSetID == "" {
+		var err error
+		draft, _, err = s.extractor.ExtractDraft(ctx, draft)
+		if err != nil {
+			return store.DraftCommitResult{}, err
+		}
+	}
+	return s.st.ConfirmDraft(draft.ID, store.DraftConfirmParams{
+		DraftRevision:          draft.Revision,
+		ExpectedMemoryRevision: draft.BaseMemoryRevision,
+	})
 }
 
 // resumeState 根据上次持久化的进度重建批量续写执行位置。
@@ -467,7 +649,7 @@ func (s *Service) runContinueBatch(ctx context.Context, task novel.Task, seq uin
 func (s *Service) resumeState(task novel.Task, project novel.Project, total int) (novel.TaskContinueResult, int, []novel.Chapter) {
 	result := novel.TaskContinueResult{DraftIDs: []string{}, GroupIDs: []string{}, ChapterIDs: []string{}}
 	extra := make([]novel.Chapter, 0, max(total, 0))
-	if task.Progress <= 0 || len(task.Result) == 0 {
+	if len(task.Result) == 0 {
 		return result, 0, extra
 	}
 	var prior novel.TaskContinueResult
@@ -486,6 +668,15 @@ func (s *Service) resumeState(task novel.Task, project novel.Project, total int)
 	result.DraftIDs = append(result.DraftIDs, prior.DraftIDs[:completed]...)
 	result.ChapterIDs = append(result.ChapterIDs, prior.ChapterIDs[:completed]...)
 	result.Tokens = prior.Tokens
+	result.CommittedCount = prior.CommittedCount
+	result.PendingDraftID = prior.PendingDraftID
+	result.PendingOrdinal = prior.PendingOrdinal
+	if prior.PendingDraftID != "" && (len(result.DraftIDs) == 0 || result.DraftIDs[len(result.DraftIDs)-1] != prior.PendingDraftID) {
+		result.DraftIDs = append(result.DraftIDs, prior.PendingDraftID)
+		if len(prior.ChapterIDs) > 0 {
+			result.ChapterIDs = append(result.ChapterIDs, prior.ChapterIDs[len(prior.ChapterIDs)-1])
+		}
+	}
 
 	rebuilt := 0
 	for i := 0; i < completed; i++ {
@@ -514,9 +705,6 @@ func (s *Service) resumeState(task novel.Task, project novel.Project, total int)
 		result.DraftIDs = result.DraftIDs[:rebuilt]
 		result.ChapterIDs = result.ChapterIDs[:rebuilt]
 		completed = rebuilt
-	}
-	if len(result.GroupIDs) > completed {
-		result.GroupIDs = result.GroupIDs[:completed]
 	}
 	return result, completed, extra
 }
@@ -572,6 +760,7 @@ func (s *Service) runAgent(ctx context.Context, task novel.Task) {
 		s.log.Error("finish agent task", "task", task.ID, "err", err)
 		return
 	}
+	s.dropEpoch(task.ID)
 	s.publish(updated, novel.TaskEventCompleted)
 }
 
@@ -611,6 +800,7 @@ func (s *Service) fail(task novel.Task, result any, cause error) {
 	if err == nil {
 		switch current.Status {
 		case novel.TaskPaused, novel.TaskCancelled, novel.TaskCompleted, novel.TaskFailed:
+			s.dropEpoch(task.ID)
 			return
 		}
 	}
@@ -622,6 +812,7 @@ func (s *Service) fail(task novel.Task, result any, cause error) {
 		}
 		return
 	}
+	s.dropEpoch(task.ID)
 	s.log.Warn("task failed", "task", task.ID, "kind", task.Kind, "err", cause)
 	s.publish(updated, novel.TaskEventFailed)
 }

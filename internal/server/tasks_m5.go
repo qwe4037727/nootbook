@@ -11,7 +11,7 @@ import (
 )
 
 func (s *Server) registerTaskRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/tasks", s.handleCreateTask)
+	mux.HandleFunc("POST /api/tasks", s.rateLimit(s.handleCreateTask))
 	mux.HandleFunc("GET /api/tasks", s.handleListTasks)
 	mux.HandleFunc("GET /api/tasks/{id}", s.handleGetTask)
 	mux.HandleFunc("POST /api/tasks/{id}/pause", s.handlePauseTask)

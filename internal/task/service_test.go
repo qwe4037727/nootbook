@@ -90,6 +90,48 @@ func TestBatchContinuationTaskCreatesDrafts(t *testing.T) {
 	}
 }
 
+func TestManualBatchWaitsForDraftConfirmationBeforeResuming(t *testing.T) {
+	st, service := newTaskFixture(t)
+	created, err := service.Create(CreateRequest{
+		Description: "续写1章",
+		Params:      json.RawMessage(`{"chapterCount":1,"commitMode":"manual"}`),
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	paused := waitTaskStatus(t, st, created.ID, novel.TaskPaused)
+	var result novel.TaskContinueResult
+	if err := json.Unmarshal(paused.Result, &result); err != nil {
+		t.Fatalf("decode paused result: %v", err)
+	}
+	if paused.Progress != 0 || result.PendingDraftID == "" {
+		t.Fatalf("paused task = %+v, result = %+v", paused, result)
+	}
+	if _, err := service.Resume(created.ID); err == nil {
+		t.Fatal("resume must wait for draft confirmation")
+	}
+	draft, err := st.LoadDraft(result.PendingDraftID)
+	if err != nil {
+		t.Fatalf("LoadDraft: %v", err)
+	}
+	if _, err := st.ConfirmDraft(draft.ID, store.DraftConfirmParams{DraftRevision: draft.Revision}); err != nil {
+		t.Fatalf("ConfirmDraft: %v", err)
+	}
+	if _, err := service.Resume(created.ID); err != nil {
+		t.Fatalf("Resume after confirmation: %v", err)
+	}
+	done := waitTaskStatus(t, st, created.ID, novel.TaskCompleted)
+	if done.Progress != 1 {
+		t.Fatalf("completed task progress = %d, want 1", done.Progress)
+	}
+	if err := json.Unmarshal(done.Result, &result); err != nil {
+		t.Fatalf("decode final result: %v", err)
+	}
+	if result.CommittedCount != 1 || result.PendingDraftID != "" {
+		t.Fatalf("final result = %+v", result)
+	}
+}
+
 func TestPauseStopsBatchAtCheckpoint(t *testing.T) {
 	st, err := store.New(t.TempDir())
 	if err != nil {

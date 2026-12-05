@@ -99,8 +99,11 @@ func TestStreamChatReportsHTTPError(t *testing.T) {
 	if err == nil {
 		t.Fatal("StreamChat returned nil error")
 	}
-	if !strings.Contains(err.Error(), "401") || !strings.Contains(err.Error(), "invalid api key") {
-		t.Errorf("error = %q, want status and upstream message", err)
+	if !strings.Contains(err.Error(), "401") {
+		t.Errorf("error = %q, want status code", err)
+	}
+	if strings.Contains(err.Error(), "invalid api key") {
+		t.Errorf("error = %q, must not echo upstream response body", err)
 	}
 }
 

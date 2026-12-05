@@ -440,7 +440,12 @@ func (s *Service) absKey(key string) string {
 	if key == "" {
 		return ""
 	}
-	return filepath.Join(s.st.Dir(), filepath.FromSlash(key))
+	// 路径穿越防护：仅允许 images/ 前缀的本地相对路径（与 readKey 同规则）。
+	clean := filepath.Clean(filepath.FromSlash(key))
+	if !filepath.IsLocal(clean) || !strings.HasPrefix(filepath.ToSlash(clean), "images/") {
+		return ""
+	}
+	return filepath.Join(s.st.Dir(), clean)
 }
 
 func (s *Service) readKey(key string) []byte {

@@ -243,6 +243,24 @@ func (s *Store) ResumeTask(id string) (novel.Task, error) {
 	return s.GetTask(id)
 }
 
+// ResumeTaskProgress advances a manually confirmed batch chapter and requeues it atomically.
+func (s *Store) ResumeTaskProgress(id string, progress int, result json.RawMessage) (novel.Task, error) {
+	db, err := s.agentDatabase()
+	if err != nil {
+		return novel.Task{}, err
+	}
+	now := time.Now().UTC()
+	res, err := db.Exec(`UPDATE task SET status = 'pending', progress = ?, result_json = ?, error = '', updated_at = ?
+		WHERE id = ? AND status = 'paused'`, progress, string(result), unixMillis(now), id)
+	if err != nil {
+		return novel.Task{}, fmt.Errorf("store: resume task progress: %w", err)
+	}
+	if affected, _ := res.RowsAffected(); affected == 0 {
+		return novel.Task{}, ErrTaskStateConflict
+	}
+	return s.GetTask(id)
+}
+
 // CancelTask 取消未结束任务；已结束任务返回状态冲突。
 func (s *Store) CancelTask(id string) (novel.Task, error) {
 	db, err := s.agentDatabase()

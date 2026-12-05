@@ -77,13 +77,19 @@ type Client struct {
 	// 强制上游只输出 JSON 对象，消除 markdown fence / 解释文字导致的解析失败。
 	// nil 时不发送该字段，交由服务端默认。
 	ResponseFormat *responseFormat
+	// ReasoningEffort 置 reasoning_effort（"none"/"low"/"medium"/"high"），
+	// 关闭深度思考。Xing 系列实测 chat_template_kwargs 无法完全关闭思考，
+	// reasoning_effort="none" 才能把 reasoning token 降到 0。
+	ReasoningEffort string
 	// sleep 用于退避等待，便于测试注入即时返回；nil 时使用默认 ctx 感知实现。
 	sleep func(ctx context.Context, d time.Duration) error
 }
 
 var sharedHTTPClient = func() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.ResponseHeaderTimeout = 120 * time.Second
+	// 知识库增长后 prompt 变大，上游 prefill 更慢；120s 实测会被
+	// "timeout awaiting response headers" 打断，提到 300s。
+	transport.ResponseHeaderTimeout = 300 * time.Second
 	return &http.Client{Transport: transport}
 }()
 
@@ -147,6 +153,7 @@ type chatRequest struct {
 	MaxCompletionTokens int           `json:"max_completion_tokens,omitempty"`
 	ChatTemplateKwargs *chatTemplate `json:"chat_template_kwargs,omitempty"`
 	ResponseFormat      *responseFormat `json:"response_format,omitempty"`
+	ReasoningEffort     string        `json:"reasoning_effort,omitempty"`
 }
 
 type responseFormat struct {
@@ -282,6 +289,7 @@ func (c *Client) StreamChat(ctx context.Context, messages []Message, temperature
 		MaxCompletionTokens: c.MaxCompletionTokens,
 		ChatTemplateKwargs:  c.thinkingToggle(),
 		ResponseFormat:      c.ResponseFormat,
+		ReasoningEffort:     c.ReasoningEffort,
 	})
 	if err != nil {
 		return Result{}, fmt.Errorf("llm: encode request: %w", err)
@@ -332,6 +340,7 @@ func (c *Client) CompleteChat(ctx context.Context, messages []Message, temperatu
 		MaxCompletionTokens: c.MaxCompletionTokens,
 		ChatTemplateKwargs:  c.thinkingToggle(),
 		ResponseFormat:      c.ResponseFormat,
+		ReasoningEffort:     c.ReasoningEffort,
 	})
 	if err != nil {
 		return Result{}, fmt.Errorf("llm: encode request: %w", err)
@@ -451,12 +460,9 @@ func isEventStream(resp *http.Response) bool {
 }
 
 func upstreamStatusError(resp *http.Response) error {
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-	message := strings.TrimSpace(string(data))
-	if message == "" {
-		message = http.StatusText(resp.StatusCode)
-	}
-	se := &statusError{StatusCode: resp.StatusCode, Message: message}
+	// 不回显上游响应体：其中可能含内部主机名、堆栈或调试信息，仅保留状态码与
+	// 标准状态文本（错误信息会经日志/API 回传给用户，属于信息泄露面）。
+	se := &statusError{StatusCode: resp.StatusCode, Message: http.StatusText(resp.StatusCode)}
 	if ra := strings.TrimSpace(resp.Header.Get("Retry-After")); ra != "" {
 		if secs, err := strconv.Atoi(ra); err == nil && secs > 0 {
 			se.RetryAfter = time.Duration(secs) * time.Second

@@ -92,6 +92,7 @@ type Task struct {
 // TaskContinueParams 是 continue_batch 任务的持久化参数。
 type TaskContinueParams struct {
 	ChapterCount   int     `json:"chapterCount"`
+	CommitMode     string  `json:"commitMode,omitempty"`
 	Direction      string  `json:"direction,omitempty"`
 	TargetChars    int     `json:"targetChars,omitempty"`
 	StartChapterID string  `json:"startChapterId,omitempty"`
@@ -107,11 +108,14 @@ type TaskAgentParams struct {
 
 // TaskContinueResult 记录批量续写已生成的草稿（逐章追加）。
 type TaskContinueResult struct {
-	DraftIDs   []string `json:"draftIds"`
-	GroupIDs   []string `json:"groupIds,omitempty"`
-	ReportIDs  []string `json:"reportIds,omitempty"`
-	ChapterIDs []string `json:"chapterIds,omitempty"`
-	Tokens     int      `json:"tokens,omitempty"`
+	DraftIDs       []string `json:"draftIds"`
+	GroupIDs       []string `json:"groupIds,omitempty"`
+	ReportIDs      []string `json:"reportIds,omitempty"`
+	ChapterIDs     []string `json:"chapterIds,omitempty"`
+	Tokens         int      `json:"tokens,omitempty"`
+	CommittedCount int      `json:"committedCount,omitempty"`
+	PendingDraftID string   `json:"pendingDraftId,omitempty"`
+	PendingOrdinal int      `json:"pendingOrdinal,omitempty"`
 }
 
 // ValidTaskKind 限制可入队的任务类型。

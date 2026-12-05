@@ -227,6 +227,10 @@ func (s *Service) generate(ctx context.Context, req Request, extra []novel.Chapt
 
 	key, _ := cfg.EffectiveAPIKey()
 	client := llm.NewClient(cfg.BaseURL, key, cfg.Model)
+	// 深度思考模型的 reasoning token 会挤占输出预算并显著拉长响应（实测 Xing4.1
+	// 每章约 5k reasoning token，46% 的输出被思考占用且易触发网关超时），
+	// 续写走 reasoning_effort="none" 以保证稳定（chat_template_kwargs 实测无效）。
+	client.ReasoningEffort = "none"
 	type outcome struct {
 		index  int
 		tokens llm.Result

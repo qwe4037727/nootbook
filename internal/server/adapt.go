@@ -15,7 +15,7 @@ import (
 // 路由仅在 milestone.yaml 的 m3.enabled=true 时注册。
 
 func (s *Server) registerAdaptRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/adapt/rewrite", s.handleAdaptRewrite)
+	mux.HandleFunc("POST /api/adapt/rewrite", s.rateLimit(s.handleAdaptRewrite))
 	mux.HandleFunc("POST /api/adapt/diff", s.handleAdaptDiff)
 	mux.HandleFunc("GET /api/adapt/runs", s.handleListAdaptRuns)
 	mux.HandleFunc("GET /api/adapt/runs/{id}", s.handleGetAdaptRun)

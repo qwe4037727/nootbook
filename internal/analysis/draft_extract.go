@@ -45,6 +45,7 @@ func (l *ExtractLauncher) configuredClient() (*llm.Client, error) {
 	client := llm.NewClient(cfg.BaseURL, key, cfg.Model)
 	client.MaxCompletionTokens = 8192
 	client.DisableThinking = true
+	client.ReasoningEffort = "none" // Xing 实测 chat_template_kwargs 无法完全关闭思考
 	return client, nil
 }
 

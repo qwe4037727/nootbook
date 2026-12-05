@@ -126,6 +126,7 @@ func (m *Manager) step(ctx context.Context) bool {
 	client := llm.NewClient(cfg.BaseURL, key, cfg.Model)
 	client.MaxCompletionTokens = analysisMaxTokens
 	client.DisableThinking = true // 结构化抽取不需要推理；思考 token 挤占输出预算会导致 JSON 截断
+	client.ReasoningEffort = "none" // Xing 实测 chat_template_kwargs 无法完全关闭思考
 	client.ResponseFormat = llm.ResponseFormatJSONObject() // 强制上游只输出 JSON 对象，消除 markdown fence / 解释文字
 
 	knowledge, err := m.store.LoadKnowledge()

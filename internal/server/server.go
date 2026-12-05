@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -46,6 +45,7 @@ type Server struct {
 	images    *imagegen.Service
 	exports   *export.Service
 	cont      *continuation.Service
+	limiter   *rateLimiter
 }
 
 // Services 装配项目级长驻服务；nil 表示该项目未启用对应里程碑。
@@ -87,6 +87,7 @@ func NewWithServices(st *store.Store, static fs.FS, logger *slog.Logger, analyze
 	}
 	s.tasks = svc.Tasks
 	s.planner = plan.NewGenerator(st, logger)
+	s.limiter = newRateLimiter(2, 10) // 每 IP 2 req/s、burst 10
 	if cfg.M7Enabled {
 		s.exports = export.NewService(st, logger)
 	}
@@ -100,11 +101,11 @@ func NewWithServices(st *store.Store, static fs.FS, logger *slog.Logger, analyze
 	mux.HandleFunc("PUT /api/chapters/{id}", s.handleUpdateChapter)
 	mux.HandleFunc("DELETE /api/chapters/{id}", s.handleDeleteChapter)
 	mux.HandleFunc("POST /api/chapters", s.handleCreateChapter)
-	mux.HandleFunc("POST /api/analyze", s.handleAnalyze)
+	mux.HandleFunc("POST /api/analyze", s.rateLimit(s.handleAnalyze))
 	mux.HandleFunc("GET /api/config", s.handleGetConfig)
 	mux.HandleFunc("PUT /api/config", s.handlePutConfig)
-	mux.HandleFunc("POST /api/continue", s.handleContinue)
-	mux.HandleFunc("POST /api/continue/preview", s.handleContinuePreview)
+	mux.HandleFunc("POST /api/continue", s.rateLimit(s.handleContinue))
+	mux.HandleFunc("POST /api/continue/preview", s.rateLimit(s.handleContinuePreview))
 	s.registerMemoryRoutes(mux)
 	s.registerMemoryReviewRoutes(mux)
 	s.registerPlanRoutes(mux)
@@ -433,9 +434,9 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if cfg.BaseURL != "" {
-		u, err := url.Parse(cfg.BaseURL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			writeError(w, http.StatusBadRequest, "Base URL 需要是 http:// 或 https:// 地址")
+		// SSRF 防护：解析主机名并阻断内网/保留地址（本地回环放行，供本地 LLM 使用）。
+		if err := validatePublicURL(cfg.BaseURL); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 	}
@@ -605,6 +606,10 @@ func (s *Server) handleContinue(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache, no-transform")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
+	// SSE 读截止：上游挂死时避免连接被无限期占用（10 分钟无数据即断开）。
+	if rc := http.NewResponseController(w); rc != nil {
+		_ = rc.SetReadDeadline(time.Now().Add(10 * time.Minute))
+	}
 	w.WriteHeader(http.StatusOK)
 
 	sw := &sseWriter{w: w, f: flusher}

@@ -327,7 +327,12 @@ func (s *Service) readImage(asset store.ImageAsset) ([]byte, error) {
 	if key == "" {
 		return nil, errors.New("export: empty image file key")
 	}
-	return os.ReadFile(filepath.Join(s.st.Dir(), filepath.FromSlash(key)))
+	// 路径穿越防护：仅允许 images/ 前缀的本地相对路径。
+	clean := filepath.Clean(filepath.FromSlash(key))
+	if !filepath.IsLocal(clean) || !strings.HasPrefix(filepath.ToSlash(clean), "images/") {
+		return nil, errors.New("export: invalid image file key")
+	}
+	return os.ReadFile(filepath.Join(s.st.Dir(), clean))
 }
 
 func imageName(asset store.ImageAsset) string {

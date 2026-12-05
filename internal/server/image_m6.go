@@ -3,7 +3,6 @@ package server
 import (
 	"errors"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"novelagent/internal/imagegen"
@@ -11,7 +10,7 @@ import (
 )
 
 func (s *Server) registerImageRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/images/generate", s.handleImageGenerate)
+	mux.HandleFunc("POST /api/images/generate", s.rateLimit(s.handleImageGenerate))
 	mux.HandleFunc("POST /api/images/preview-prompt", s.handleImagePreview)
 	mux.HandleFunc("GET /api/images/assets", s.handleImageAssets)
 	mux.HandleFunc("GET /api/images/{id}", s.handleImageGet)
@@ -294,9 +293,9 @@ func (s *Server) handlePutImageConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	baseURL := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
 	if baseURL != "" {
-		u, err := url.Parse(baseURL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			writeError(w, http.StatusBadRequest, "Base URL 需要是 http:// 或 https:// 地址")
+		// SSRF 防护（本地回环放行，SD WebUI 等本地后端合法）。
+		if err := validatePublicURL(baseURL); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 	}

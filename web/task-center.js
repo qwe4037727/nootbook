@@ -12,6 +12,7 @@
     proofread: "校对润色", task: "任务执行", fuse: "伏笔", memory: "记忆", continuity: "连续性", image: "图像一致性",
   };
   const kinds = { continue_batch: "批量续写", agent_run: "Agent 审查" };
+  const commitModes = { manual: "逐章人工确认", auto: "审查后自动提交", draft: "仅生成草稿" };
   const actions = { pause: "暂停", resume: "恢复", cancel: "取消" };
   const sources = { agent_run: "Agent 运行", adapt_run: "改编", continue_candidate: "续写候选" };
   const rowStyle = "display:flex;flex-wrap:wrap;gap:8px;align-items:end;";
@@ -162,11 +163,12 @@
     });
     const priority = select(Object.entries(priorities));
     priority.value = "normal";
+    const commitMode = select([["manual", "逐章人工确认"], ["auto", "审查通过后自动提交"], ["draft", "仅生成草稿"]]);
     const submit = element("button", { type: "submit", class: "btn btn-primary" }, "提交任务");
     const taskNote = element("div", { role: "status" });
     const taskForm = element("form", { style: stackStyle });
     const submitRow = element("div", { style: rowStyle });
-    submitRow.append(field("优先级", priority), submit);
+    submitRow.append(field("确认方式", commitMode), field("优先级", priority), submit);
     taskForm.append(field("任务描述", description), submitRow,
       element("p", { class: "dialog-note" }, "批量续写生成待确认草稿，Agent 生成审计记录或建议。描述中的紧急程度可覆盖所选优先级。"), taskNote);
     taskForm.addEventListener("submit", (event) => {
@@ -177,7 +179,7 @@
         description.focus();
         return;
       }
-      void mutate("/api/tasks", "提交任务", { description: text, priority: priority.value });
+      void mutate("/api/tasks", "提交任务", { description: text, priority: priority.value, params: { commitMode: commitMode.value } });
     });
     const statusFilter = select([["", "全部状态"], ...Object.entries(statuses)]);
     statusFilter.addEventListener("change", () => void load());
@@ -235,7 +237,9 @@
       const drafts = array(task.result?.draftIds);
       const reports = [...array(task.result?.reportIds), ...(task.result?.reportId ? [task.result.reportId] : [])];
       if (task.params?.agent) details.append(element("p", {}, `Agent：${named(agents, task.params.agent)}`));
+      if (task.params?.commitMode) details.append(element("p", {}, `章节处理：${named(commitModes, task.params.commitMode)}`));
       if (drafts.length) details.append(element("p", {}, `待确认草稿：${drafts.join("、")}（可到草稿箱查看）`));
+      if (task.result?.pendingDraftId) details.append(element("p", {}, `当前章待确认：${task.result.pendingDraftId}。确认后再恢复任务。`));
       if (reports.length) details.append(element("p", {}, `审计报告：${reports.join("、")}`));
       if (task.result?.tokens != null) details.append(element("p", {}, `用量：${count(task.result.tokens)} tokens`));
       card.append(details);
