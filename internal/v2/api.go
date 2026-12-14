@@ -14,6 +14,7 @@ import (
 // HTTP 是 V2 Demo 的 Application API。所有写入口在 P2/P3 才开放。
 type HTTP struct {
 	store      *Store
+	engine     *Engine
 	log        *slog.Logger
 	fileServer http.Handler
 }
@@ -23,7 +24,7 @@ func NewHTTP(store *Store, static fs.FS, logger *slog.Logger) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	h := &HTTP{store: store, log: logger}
+	h := &HTTP{store: store, engine: NewEngine(store, logger), log: logger}
 	if sub, err := fs.Sub(static, "v2"); err == nil {
 		h.fileServer = http.FileServer(http.FS(sub))
 	}
@@ -35,6 +36,9 @@ func NewHTTP(store *Store, static fs.FS, logger *slog.Logger) http.Handler {
 	mux.HandleFunc("GET /api/v2/worlds/{w}/relations", h.handleRelations)
 	mux.HandleFunc("GET /api/v2/worlds/{w}/rules", h.handleRules)
 	mux.HandleFunc("GET /api/v2/worlds/{w}/characters", h.handleCharacters)
+	mux.HandleFunc("POST /api/v2/worlds/{w}/runs", h.handleCreateRun)
+	mux.HandleFunc("GET /api/v2/worlds/{w}/runs/{r}", h.handleGetRun)
+	mux.HandleFunc("GET /api/v2/worlds/{w}/proposals", h.handleProposals)
 	mux.HandleFunc("GET /api/v2/worlds/{w}/characters/{cid}/goals", h.handleCharacterGoals)
 	mux.HandleFunc("GET /api/v2/worlds/{w}/characters/{cid}/memory", h.handleCharacterMemory)
 	mux.HandleFunc("GET /api/v2/worlds/{w}/characters/{cid}/knowledge", h.handleCharacterKnowledge)
@@ -238,6 +242,83 @@ func (h *HTTP) handleEvents(w http.ResponseWriter, r *http.Request) {
 	items, err := h.store.Events(r.Context(), id, after, limit)
 	if err != nil {
 		h.writeError(w, http.StatusInternalServerError, "internal_error", "读取事件失败")
+		return
+	}
+	h.writeJSON(w, http.StatusOK, items)
+}
+
+func (h *HTTP) handleCreateRun(w http.ResponseWriter, r *http.Request) {
+	worldID := r.PathValue("w")
+	if _, ok := h.worldOrError(w, r, worldID); !ok {
+		return
+	}
+	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if key == "" {
+		h.writeError(w, http.StatusBadRequest, "missing_idempotency_key", "缺少 Idempotency-Key")
+		return
+	}
+	var req struct {
+		Mode   string `json:"mode"`
+		Count  int    `json:"count"`
+		Issuer string `json:"issuer"`
+	}
+	if err := decodeV2JSON(w, r, &req); err != nil {
+		h.writeError(w, http.StatusBadRequest, "invalid_request", "请求体必须为单个 JSON 对象")
+		return
+	}
+	principal := strings.TrimSpace(req.Issuer)
+	if principal == "" {
+		principal = "operator"
+	}
+	result, err := h.engine.Run(r.Context(), RunCommand{
+		WorldID: worldID, Principal: principal, IdempotencyKey: key,
+		Mode: req.Mode, Count: req.Count, Issuer: req.Issuer,
+	})
+	if errors.Is(err, ErrMissingIdemKey) {
+		h.writeError(w, http.StatusBadRequest, "missing_idempotency_key", err.Error())
+		return
+	}
+	if errors.Is(err, ErrInvalidRunCount) {
+		h.writeError(w, http.StatusBadRequest, "invalid_count", "count 必须在 1 到 30 之间")
+		return
+	}
+	if errors.Is(err, ErrWorldChanged) {
+		h.writeError(w, http.StatusConflict, "version_conflict", "世界头已变化，请重新读取后提交")
+		return
+	}
+	if err != nil {
+		h.log.Error("v2 run failed", "err", err)
+		h.writeError(w, http.StatusInternalServerError, "internal_error", "模拟失败")
+		return
+	}
+	h.writeJSON(w, http.StatusAccepted, result)
+}
+
+func (h *HTTP) handleGetRun(w http.ResponseWriter, r *http.Request) {
+	worldID, runID := r.PathValue("w"), r.PathValue("r")
+	if _, ok := h.worldOrError(w, r, worldID); !ok {
+		return
+	}
+	run, err := h.store.Run(r.Context(), worldID, runID)
+	if errors.Is(err, ErrRunNotFound) {
+		h.writeError(w, http.StatusNotFound, "run_not_found", "运行记录不存在")
+		return
+	}
+	if err != nil {
+		h.writeError(w, http.StatusInternalServerError, "internal_error", "读取运行记录失败")
+		return
+	}
+	h.writeJSON(w, http.StatusOK, run)
+}
+
+func (h *HTTP) handleProposals(w http.ResponseWriter, r *http.Request) {
+	worldID := r.PathValue("w")
+	if _, ok := h.worldOrError(w, r, worldID); !ok {
+		return
+	}
+	items, err := h.store.Proposals(r.Context(), worldID, strings.TrimSpace(r.URL.Query().Get("status")))
+	if err != nil {
+		h.writeError(w, http.StatusInternalServerError, "internal_error", "读取提案失败")
 		return
 	}
 	h.writeJSON(w, http.StatusOK, items)

@@ -40,8 +40,8 @@ func TestCreateWorldFromAshKingdomSeed(t *testing.T) {
 	if state.EntityCount != 17 || state.RelationCount != 7 || state.RuleCount != 7 || state.CharacterCount != 5 {
 		t.Fatalf("unexpected counts: %+v", state)
 	}
-	if len(state.Stocks) != 11 {
-		t.Fatalf("stocks = %d, want 11", len(state.Stocks))
+	if len(state.Stocks) != 12 {
+		t.Fatalf("stocks = %d, want 12", len(state.Stocks))
 	}
 	found := false
 	for _, stock := range state.Stocks {

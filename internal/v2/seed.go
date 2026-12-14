@@ -45,9 +45,10 @@ func AshKingdomSeed() SeedData {
 			{EntityID: "city_wasteland_fort", ResourceKey: "charcoal", Amount: 15, Unit: "车"},
 			{EntityID: "fac_caravan_league", ResourceKey: "horse", Amount: 30, Unit: "匹"},
 			{EntityID: "fac_northern_warlords", ResourceKey: "horse", Amount: 60, Unit: "匹"},
+			{EntityID: "fac_northern_warlords", ResourceKey: "grain", Amount: 90, Unit: "石"},
 		},
 		Rules: []Rule{
-			{ID: "rule_daily_consumption", Opcode: "DAILY_CONSUMPTION", Priority: 100, Enabled: true, Config: map[string]any{"grainBp": 5000, "waterBp": 2000}},
+			{ID: "rule_daily_consumption", Opcode: "DAILY_CONSUMPTION", Priority: 100, Enabled: true, Config: map[string]any{"grainBp": 2500, "waterBp": 2000}},
 			{ID: "rule_drought", Opcode: "DROUGHT_EFFECT", Priority: 90, Enabled: true, Config: map[string]any{"entityId": "city_ash_capital", "grainPerDay": 10}},
 			{ID: "rule_low_stock", Opcode: "LOW_STOCK_ALERT", Priority: 70, Enabled: true, Config: map[string]any{"resourceKey": "grain", "threshold": 100}},
 			{ID: "rule_request_aid", Opcode: "ALLOW_REQUEST_AID", Priority: 60, Enabled: true, Config: map[string]any{"surplusRatioBp": 12000, "amount": 120}},

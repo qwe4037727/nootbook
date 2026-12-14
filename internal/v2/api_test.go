@@ -61,6 +61,71 @@ func decodeV2List(t *testing.T, data []byte, dest any) {
 	}
 }
 
+func v2RunRequest(t *testing.T, client *http.Client, base, path, key string, body any) (int, []byte) {
+	t.Helper()
+	data, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodPost, base+path, bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", key)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("POST %s: %v", path, err)
+	}
+	defer resp.Body.Close()
+	out, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	return resp.StatusCode, out
+}
+
+func TestV2RunAPI(t *testing.T) {
+	server := v2APITestServer(t)
+	defer server.Close()
+	client := server.Client()
+	base := "/api/v2/worlds/ash-kingdom"
+	if status, body := v2Request(t, client, server.URL, http.MethodPost, "/api/v2/worlds", map[string]string{"key": "ash-kingdom"}); status != http.StatusCreated {
+		t.Fatalf("create status = %d, body = %s", status, body)
+	}
+	payload := map[string]any{"mode": "step", "count": 1}
+	status, body := v2RunRequest(t, client, server.URL, base+"/runs", "api-key-1", payload)
+	if status != http.StatusAccepted {
+		t.Fatalf("run status = %d, body = %s", status, body)
+	}
+	var first RunResult
+	decodeV2List(t, body, &first)
+	if first.ToTick != 1 || first.RunID == "" {
+		t.Fatalf("unexpected run result: %+v", first)
+	}
+	status, body = v2RunRequest(t, client, server.URL, base+"/runs", "api-key-1", payload)
+	if status != http.StatusAccepted {
+		t.Fatalf("repeat run status = %d, body = %s", status, body)
+	}
+	var second RunResult
+	decodeV2List(t, body, &second)
+	if second.RunID != first.RunID || second.ToSeq != first.ToSeq {
+		t.Fatalf("repeat run differs: %+v vs %+v", first, second)
+	}
+	status, body = v2Request(t, client, server.URL, http.MethodGet, base+"/runs/"+first.RunID, nil)
+	if status != http.StatusOK {
+		t.Fatalf("get run status = %d, body = %s", status, body)
+	}
+	status, body = v2Request(t, client, server.URL, http.MethodGet, base+"/proposals", nil)
+	if status != http.StatusOK || !bytes.Contains(body, []byte("RequestAid")) {
+		t.Fatalf("proposals status = %d, body = %s", status, body)
+	}
+	status, body = v2Request(t, client, server.URL, http.MethodGet, base+"/events", nil)
+	if status != http.StatusOK || !bytes.Contains(body, []byte("AidRequested")) {
+		t.Fatalf("events status = %d, body = %s", status, body)
+	}
+}
+
 func TestV2ReadOnlyAPIs(t *testing.T) {
 	server := v2APITestServer(t)
 	defer server.Close()

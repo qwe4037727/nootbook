@@ -18,6 +18,7 @@ import (
 var (
 	ErrWorldExists   = errors.New("v2: world already exists")
 	ErrWorldNotFound = errors.New("v2: world not found")
+	ErrRunNotFound   = errors.New("v2: run not found")
 	ErrReceiptExists = errors.New("v2: command already committed")
 )
 
@@ -434,6 +435,17 @@ func (s *Store) Events(ctx context.Context, worldID string, afterSeq int64, limi
 		out = append(out, event)
 	}
 	return out, rows.Err()
+}
+
+// Run 查询一次模拟运行。
+func (s *Store) Run(ctx context.Context, worldID, runID string) (Run, error) {
+	var run Run
+	err := s.db.QueryRowContext(ctx, `SELECT id,world_id,status,mode,target_tick,completed_tick FROM sim_run WHERE world_id = ? AND id = ?`, worldID, runID).
+		Scan(&run.ID, &run.WorldID, &run.Status, &run.Mode, &run.TargetTick, &run.CompletedTick)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Run{}, ErrRunNotFound
+	}
+	return run, err
 }
 
 func (s *Store) Proposals(ctx context.Context, worldID, status string) ([]Proposal, error) {
