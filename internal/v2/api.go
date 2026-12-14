@@ -1,0 +1,258 @@
+package v2
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+)
+
+// HTTP 是 V2 Demo 的 Application API。所有写入口在 P2/P3 才开放。
+type HTTP struct {
+	store      *Store
+	log        *slog.Logger
+	fileServer http.Handler
+}
+
+// NewHTTP 组装 V2 路由。static 来自主程序的 embed web 根目录，V2 页面位于 web/v2/。
+func NewHTTP(store *Store, static fs.FS, logger *slog.Logger) http.Handler {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	h := &HTTP{store: store, log: logger}
+	if sub, err := fs.Sub(static, "v2"); err == nil {
+		h.fileServer = http.FileServer(http.FS(sub))
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v2/worlds", h.handleCreateWorld)
+	mux.HandleFunc("GET /api/v2/worlds/{w}/state", h.handleState)
+	mux.HandleFunc("GET /api/v2/worlds/{w}/entities", h.handleEntities)
+	mux.HandleFunc("GET /api/v2/worlds/{w}/relations", h.handleRelations)
+	mux.HandleFunc("GET /api/v2/worlds/{w}/rules", h.handleRules)
+	mux.HandleFunc("GET /api/v2/worlds/{w}/characters", h.handleCharacters)
+	mux.HandleFunc("GET /api/v2/worlds/{w}/characters/{cid}/goals", h.handleCharacterGoals)
+	mux.HandleFunc("GET /api/v2/worlds/{w}/characters/{cid}/memory", h.handleCharacterMemory)
+	mux.HandleFunc("GET /api/v2/worlds/{w}/characters/{cid}/knowledge", h.handleCharacterKnowledge)
+	mux.HandleFunc("GET /api/v2/worlds/{w}/events", h.handleEvents)
+	mux.HandleFunc("GET /v2", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/v2/", http.StatusFound)
+	})
+	mux.HandleFunc("/v2/", h.handleStatic)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		h.writeError(w, http.StatusNotFound, "not_found", "V2 资源不存在")
+	})
+	return withV2Headers(mux)
+}
+
+func withV2Headers(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (h *HTTP) writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func (h *HTTP) writeError(w http.ResponseWriter, status int, code, message string) {
+	h.writeJSON(w, status, map[string]any{"code": code, "error": message})
+}
+
+func (h *HTTP) worldOrError(w http.ResponseWriter, r *http.Request, id string) (World, bool) {
+	world, err := h.store.GetWorld(r.Context(), id)
+	if errors.Is(err, ErrWorldNotFound) {
+		h.writeError(w, http.StatusNotFound, "world_not_found", "世界不存在")
+		return World{}, false
+	}
+	if err != nil {
+		h.log.Error("v2 load world", "err", err)
+		h.writeError(w, http.StatusInternalServerError, "internal_error", "读取世界失败")
+		return World{}, false
+	}
+	return world, true
+}
+
+func decodeV2JSON(w http.ResponseWriter, r *http.Request, dest any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dest); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("multiple JSON values")
+	}
+	return nil
+}
+
+func (h *HTTP) handleCreateWorld(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Key  string `json:"key"`
+		Name string `json:"name"`
+	}
+	if err := decodeV2JSON(w, r, &req); err != nil {
+		h.writeError(w, http.StatusBadRequest, "invalid_request", "请求体必须为单个 JSON 对象")
+		return
+	}
+	if req.Key != "ash-kingdom" {
+		h.writeError(w, http.StatusBadRequest, "unsupported_seed", "Demo 仅支持灰烬王国种子")
+		return
+	}
+	seed := AshKingdomSeed()
+	if strings.TrimSpace(req.Name) != "" {
+		seed.World.Name = strings.TrimSpace(req.Name)
+	}
+	if err := h.store.CreateWorld(r.Context(), seed); err != nil {
+		if errors.Is(err, ErrWorldExists) {
+			h.writeError(w, http.StatusConflict, "world_exists", "世界已存在")
+			return
+		}
+		h.log.Error("v2 create world", "err", err)
+		h.writeError(w, http.StatusInternalServerError, "internal_error", "创建世界失败")
+		return
+	}
+	world, _ := h.store.GetWorld(r.Context(), seed.World.ID)
+	h.writeJSON(w, http.StatusCreated, world)
+}
+
+func (h *HTTP) handleState(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("w")
+	if _, ok := h.worldOrError(w, r, id); !ok {
+		return
+	}
+	state, err := h.store.State(r.Context(), id)
+	if err != nil {
+		h.log.Error("v2 state", "err", err)
+		h.writeError(w, http.StatusInternalServerError, "internal_error", "读取世界状态失败")
+		return
+	}
+	h.writeJSON(w, http.StatusOK, state)
+}
+
+func (h *HTTP) handleEntities(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("w")
+	if _, ok := h.worldOrError(w, r, id); !ok {
+		return
+	}
+	items, err := h.store.ListEntities(r.Context(), id, strings.TrimSpace(r.URL.Query().Get("kind")))
+	if err != nil {
+		h.writeError(w, http.StatusInternalServerError, "internal_error", "读取实体失败")
+		return
+	}
+	h.writeJSON(w, http.StatusOK, items)
+}
+
+func (h *HTTP) handleRelations(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("w")
+	if _, ok := h.worldOrError(w, r, id); !ok {
+		return
+	}
+	items, err := h.store.ListRelations(r.Context(), id)
+	if err != nil {
+		h.writeError(w, http.StatusInternalServerError, "internal_error", "读取关系失败")
+		return
+	}
+	h.writeJSON(w, http.StatusOK, items)
+}
+
+func (h *HTTP) handleRules(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("w")
+	if _, ok := h.worldOrError(w, r, id); !ok {
+		return
+	}
+	items, err := h.store.ListRules(r.Context(), id)
+	if err != nil {
+		h.writeError(w, http.StatusInternalServerError, "internal_error", "读取规则失败")
+		return
+	}
+	h.writeJSON(w, http.StatusOK, items)
+}
+
+func (h *HTTP) handleCharacters(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("w")
+	if _, ok := h.worldOrError(w, r, id); !ok {
+		return
+	}
+	items, err := h.store.ListCharacters(r.Context(), id)
+	if err != nil {
+		h.writeError(w, http.StatusInternalServerError, "internal_error", "读取人物失败")
+		return
+	}
+	h.writeJSON(w, http.StatusOK, items)
+}
+
+func (h *HTTP) handleCharacterGoals(w http.ResponseWriter, r *http.Request) {
+	h.serveCharacterSlice(w, r, "goals")
+}
+
+func (h *HTTP) handleCharacterMemory(w http.ResponseWriter, r *http.Request) {
+	h.serveCharacterSlice(w, r, "memory")
+}
+
+func (h *HTTP) handleCharacterKnowledge(w http.ResponseWriter, r *http.Request) {
+	h.serveCharacterSlice(w, r, "knowledge")
+}
+
+func (h *HTTP) serveCharacterSlice(w http.ResponseWriter, r *http.Request, section string) {
+	worldID, owner := r.PathValue("w"), r.PathValue("cid")
+	if _, ok := h.worldOrError(w, r, worldID); !ok {
+		return
+	}
+	var (
+		items any
+		err   error
+	)
+	switch section {
+	case "goals":
+		items, err = h.store.Goals(r.Context(), worldID, owner)
+	case "memory":
+		items, err = h.store.Memories(r.Context(), worldID, owner)
+	default:
+		items, err = h.store.Knowledge(r.Context(), worldID, owner)
+	}
+	if err != nil {
+		h.writeError(w, http.StatusInternalServerError, "internal_error", "读取人物资料失败")
+		return
+	}
+	h.writeJSON(w, http.StatusOK, items)
+}
+
+func (h *HTTP) handleEvents(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("w")
+	if _, ok := h.worldOrError(w, r, id); !ok {
+		return
+	}
+	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	items, err := h.store.Events(r.Context(), id, after, limit)
+	if err != nil {
+		h.writeError(w, http.StatusInternalServerError, "internal_error", "读取事件失败")
+		return
+	}
+	h.writeJSON(w, http.StatusOK, items)
+}
+
+func (h *HTTP) handleStatic(w http.ResponseWriter, r *http.Request) {
+	if h.fileServer == nil {
+		h.writeError(w, http.StatusNotFound, "not_found", "V2 页面资源不存在")
+		return
+	}
+	clone := r.Clone(r.Context())
+	clone.URL.Path = strings.TrimPrefix(r.URL.Path, "/v2")
+	if clone.URL.Path == "" {
+		clone.URL.Path = "/"
+	}
+	clone.URL.RawPath = ""
+	h.fileServer.ServeHTTP(w, clone)
+}

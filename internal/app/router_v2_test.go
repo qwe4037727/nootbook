@@ -77,19 +77,24 @@ func TestV2PathsAreServedWhenEnabled(t *testing.T) {
 		t.Fatal("v2 should be enabled")
 	}
 
-	server := httptest.NewServer(NewRouter(manager, v2TestStatic(), nil, v2.NewStubHTTP(nil)))
+	store, err := v2.Open(filepath.Join(t.TempDir(), "v2"), nil)
+	if err != nil {
+		t.Fatalf("open v2 store: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	static := v2TestStatic()
+	server := httptest.NewServer(NewRouter(manager, static, nil, v2.NewHTTP(store, static, nil)))
 	defer server.Close()
 
-	status, body := v2Get(t, server.URL+"/api/v2/ping", map[string]string{ProjectHeader: project.DefaultID})
-	if status != http.StatusOK {
-		t.Fatalf("ping status = %d, body = %s", status, body)
+	status, body := v2Get(t, server.URL+"/api/v2/worlds/ash-kingdom/state", map[string]string{ProjectHeader: project.DefaultID})
+	if status != http.StatusNotFound {
+		t.Fatalf("v2 state status = %d, body = %s", status, body)
 	}
 	var payload struct {
-		OK    bool   `json:"ok"`
-		Phase string `json:"phase"`
+		Code string `json:"code"`
 	}
-	if err := json.Unmarshal([]byte(body), &payload); err != nil || !payload.OK || payload.Phase != "P0" {
-		t.Fatalf("unexpected ping payload: %s", body)
+	if err := json.Unmarshal([]byte(body), &payload); err != nil || payload.Code != "world_not_found" {
+		t.Fatalf("unexpected v2 error payload: %s", body)
 	}
 	status, body = v2Get(t, server.URL+"/v2/", nil)
 	if status != http.StatusOK || body == "" {

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"time"
 
 	"novelagent/internal/app"
@@ -59,7 +60,11 @@ func run(addr, dataDir string, logger *slog.Logger) error {
 
 	var v2Handler http.Handler
 	if projects.V2Enabled() {
-		v2Handler = v2.NewStubHTTP(logger)
+		v2Store, err := v2.Open(filepath.Join(dataDir, "v2"), logger)
+		if err != nil {
+			return fmt.Errorf("open v2 store: %w", err)
+		}
+		v2Handler = v2.NewHTTP(v2Store, staticFS, logger)
 		logger.Info("v2 demo routes enabled", "prefix", "/api/v2/, /v2/")
 	}
 
