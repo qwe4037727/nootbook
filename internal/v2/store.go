@@ -437,6 +437,30 @@ func (s *Store) Events(ctx context.Context, worldID string, afterSeq int64, limi
 	return out, rows.Err()
 }
 
+// SaveProposal 写入作者提案，等待下一 Tick 执行。
+func (s *Store) SaveProposal(ctx context.Context, p Proposal) error {
+	_, err := s.db.ExecContext(ctx, `INSERT OR REPLACE INTO proposal(id,world_id,actor_id,issuer,kind,target_id,args_json,facts_json,status,reason,base_seq,created_ms)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, p.ID, p.WorldID, p.ActorID, p.Issuer, p.Kind, p.TargetID,
+		p.ArgsJSON, p.FactsJSON, p.Status, p.Reason, p.BaseSeq, p.CreatedMS)
+	return err
+}
+
+// SetRuleEnabled 切换规则开关，供作者干预使用。
+func (s *Store) SetRuleEnabled(ctx context.Context, worldID, ruleID string, enabled bool) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE rule SET enabled = ? WHERE world_id = ? AND id = ?`, boolInt(enabled), worldID, ruleID)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return ErrWorldNotFound
+	}
+	return nil
+}
+
 // Run 查询一次模拟运行。
 func (s *Store) Run(ctx context.Context, worldID, runID string) (Run, error) {
 	var run Run

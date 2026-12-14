@@ -3,12 +3,14 @@ package v2
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // HTTP 是 V2 Demo 的 Application API。所有写入口在 P2/P3 才开放。
@@ -17,19 +19,33 @@ type HTTP struct {
 	engine     *Engine
 	log        *slog.Logger
 	fileServer http.Handler
+	mux        *http.ServeMux
+}
+
+func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'")
+	h.mux.ServeHTTP(w, r)
 }
 
 // NewHTTP 组装 V2 路由。static 来自主程序的 embed web 根目录，V2 页面位于 web/v2/。
-func NewHTTP(store *Store, static fs.FS, logger *slog.Logger) http.Handler {
+// SetProvider 可选注册模型决策器；未注册时闭环完全由本地规则驱动。
+func (h *HTTP) SetProvider(provider DecisionProvider) {
+	h.engine.SetProvider(provider)
+}
+
+func NewHTTP(store *Store, static fs.FS, logger *slog.Logger) *HTTP {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	h := &HTTP{store: store, engine: NewEngine(store, logger), log: logger}
+	mux := http.NewServeMux()
+	h := &HTTP{store: store, engine: NewEngine(store, logger), log: logger, mux: mux}
 	if sub, err := fs.Sub(static, "v2"); err == nil {
 		h.fileServer = http.FileServer(http.FS(sub))
 	}
 
-	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/v2/worlds", h.handleCreateWorld)
 	mux.HandleFunc("GET /api/v2/worlds/{w}/state", h.handleState)
 	mux.HandleFunc("GET /api/v2/worlds/{w}/entities", h.handleEntities)
@@ -39,6 +55,9 @@ func NewHTTP(store *Store, static fs.FS, logger *slog.Logger) http.Handler {
 	mux.HandleFunc("POST /api/v2/worlds/{w}/runs", h.handleCreateRun)
 	mux.HandleFunc("GET /api/v2/worlds/{w}/runs/{r}", h.handleGetRun)
 	mux.HandleFunc("GET /api/v2/worlds/{w}/proposals", h.handleProposals)
+	mux.HandleFunc("POST /api/v2/worlds/{w}/proposals", h.handleCreateProposal)
+	mux.HandleFunc("PUT /api/v2/worlds/{w}/rules/{rid}", h.handleSetRule)
+	mux.HandleFunc("GET /api/v2/worlds/{w}/characters/{cid}/view", h.handleActorView)
 	mux.HandleFunc("GET /api/v2/worlds/{w}/characters/{cid}/goals", h.handleCharacterGoals)
 	mux.HandleFunc("GET /api/v2/worlds/{w}/characters/{cid}/memory", h.handleCharacterMemory)
 	mux.HandleFunc("GET /api/v2/worlds/{w}/characters/{cid}/knowledge", h.handleCharacterKnowledge)
@@ -50,17 +69,7 @@ func NewHTTP(store *Store, static fs.FS, logger *slog.Logger) http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusNotFound, "not_found", "V2 资源不存在")
 	})
-	return withV2Headers(mux)
-}
-
-func withV2Headers(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'")
-		next.ServeHTTP(w, r)
-	})
+	return h
 }
 
 func (h *HTTP) writeJSON(w http.ResponseWriter, status int, value any) {
@@ -322,6 +331,93 @@ func (h *HTTP) handleProposals(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.writeJSON(w, http.StatusOK, items)
+}
+
+func (h *HTTP) handleCreateProposal(w http.ResponseWriter, r *http.Request) {
+	worldID := r.PathValue("w")
+	if _, ok := h.worldOrError(w, r, worldID); !ok {
+		return
+	}
+	var req struct {
+		ActorID  string         `json:"actorId"`
+		Kind     string         `json:"kind"`
+		TargetID string         `json:"targetId"`
+		Args     map[string]any `json:"args"`
+		Facts    []string       `json:"facts"`
+	}
+	if err := decodeV2JSON(w, r, &req); err != nil {
+		h.writeError(w, http.StatusBadRequest, "invalid_request", "请求体必须为单个 JSON 对象")
+		return
+	}
+	kind := strings.TrimSpace(req.Kind)
+	allowed := map[string]bool{"RequestAid": true, "Investigate": true, "Trade": true, "OpenGranary": true}
+	if !allowed[kind] {
+		h.writeError(w, http.StatusBadRequest, "invalid_kind", "不支持的行动类型")
+		return
+	}
+	actorID := strings.TrimSpace(req.ActorID)
+	if actorID == "" {
+		actorID = "char_han_jin"
+	}
+	_, head, err := h.store.Head(r.Context(), worldID)
+	if err != nil {
+		h.writeError(w, http.StatusInternalServerError, "internal_error", "读取世界头失败")
+		return
+	}
+	proposal := Proposal{
+		ID: "prop_author_" + fmt.Sprint(time.Now().UnixNano()), WorldID: worldID,
+		ActorID: actorID, Issuer: "author", Kind: kind, TargetID: req.TargetID,
+		ArgsJSON: mustJSON(req.Args), FactsJSON: mustJSON(req.Facts), Status: "ready",
+		BaseSeq: head, CreatedMS: time.Now().UnixMilli(),
+	}
+	if err := h.store.SaveProposal(r.Context(), proposal); err != nil {
+		h.writeError(w, http.StatusInternalServerError, "internal_error", "保存提案失败")
+		return
+	}
+	h.writeJSON(w, http.StatusAccepted, proposal)
+}
+
+func (h *HTTP) handleSetRule(w http.ResponseWriter, r *http.Request) {
+	worldID, ruleID := r.PathValue("w"), r.PathValue("rid")
+	if _, ok := h.worldOrError(w, r, worldID); !ok {
+		return
+	}
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := decodeV2JSON(w, r, &req); err != nil || req.Enabled == nil {
+		h.writeError(w, http.StatusBadRequest, "invalid_request", "需要 enabled 布尔字段")
+		return
+	}
+	if err := h.store.SetRuleEnabled(r.Context(), worldID, ruleID, *req.Enabled); err != nil {
+		h.writeError(w, http.StatusNotFound, "rule_not_found", "规则不存在")
+		return
+	}
+	rules, _ := h.store.ListRules(r.Context(), worldID)
+	for _, rule := range rules {
+		if rule.ID == ruleID {
+			h.writeJSON(w, http.StatusOK, rule)
+			return
+		}
+	}
+	h.writeError(w, http.StatusNotFound, "rule_not_found", "规则不存在")
+}
+
+func (h *HTTP) handleActorView(w http.ResponseWriter, r *http.Request) {
+	worldID, actorID := r.PathValue("w"), r.PathValue("cid")
+	if _, ok := h.worldOrError(w, r, worldID); !ok {
+		return
+	}
+	view, err := h.engine.ActorView(r.Context(), worldID, actorID)
+	if errors.Is(err, ErrActorNotFound) {
+		h.writeError(w, http.StatusNotFound, "actor_not_found", "人物不存在")
+		return
+	}
+	if err != nil {
+		h.writeError(w, http.StatusInternalServerError, "internal_error", "读取人物视角失败")
+		return
+	}
+	h.writeJSON(w, http.StatusOK, view)
 }
 
 func (h *HTTP) handleStatic(w http.ResponseWriter, r *http.Request) {

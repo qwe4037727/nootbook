@@ -126,6 +126,64 @@ func TestV2RunAPI(t *testing.T) {
 	}
 }
 
+func TestV2InterventionAPIs(t *testing.T) {
+	server := v2APITestServer(t)
+	defer server.Close()
+	client := server.Client()
+	base := "/api/v2/worlds/ash-kingdom"
+	if status, body := v2Request(t, client, server.URL, http.MethodPost, "/api/v2/worlds", map[string]string{"key": "ash-kingdom"}); status != http.StatusCreated {
+		t.Fatalf("create status = %d, body = %s", status, body)
+	}
+
+	proposal := map[string]any{
+		"actorId": "char_han_jin", "kind": "OpenGranary", "targetId": "city_ash_capital",
+		"args": map[string]any{"amount": 50}, "facts": []string{},
+	}
+	status, body := v2RunRequest(t, client, server.URL, base+"/proposals", "author-key-1", proposal)
+	if status != http.StatusAccepted || !bytes.Contains(body, []byte("OpenGranary")) {
+		t.Fatalf("proposal status = %d, body = %s", status, body)
+	}
+	status, body = v2RunRequest(t, client, server.URL, base+"/runs", "after-intervention", map[string]any{"mode": "step", "count": 1})
+	if status != http.StatusAccepted {
+		t.Fatalf("run status = %d, body = %s", status, body)
+	}
+	status, body = v2Request(t, client, server.URL, http.MethodGet, base+"/events", nil)
+	if status != http.StatusOK || !bytes.Contains(body, []byte("GranaryOpened")) {
+		t.Fatalf("events status = %d, body = %s", status, body)
+	}
+
+	req, _ := http.NewRequest(http.MethodPut, server.URL+base+"/rules/rule_request_aid", bytes.NewReader([]byte(`{"enabled":false}`)))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("toggle rule: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("toggle rule status = %d", resp.StatusCode)
+	}
+	blocked := map[string]any{
+		"actorId": "char_han_jin", "kind": "RequestAid", "targetId": "city_gray_port",
+		"args": map[string]any{"amount": 10}, "facts": []string{"gray_port_surplus"},
+	}
+	if status, body := v2RunRequest(t, client, server.URL, base+"/proposals", "author-key-2", blocked); status != http.StatusAccepted {
+		t.Fatalf("blocked proposal status = %d, body = %s", status, body)
+	}
+	status, body = v2RunRequest(t, client, server.URL, base+"/runs", "after-rule-off", map[string]any{"mode": "step", "count": 1})
+	if status != http.StatusAccepted {
+		t.Fatalf("run after rule off status = %d, body = %s", status, body)
+	}
+	status, body = v2Request(t, client, server.URL, http.MethodGet, base+"/proposals?status=rejected", nil)
+	if status != http.StatusOK || !bytes.Contains(body, []byte("RULE_REJECTED")) {
+		t.Fatalf("rejected proposals status = %d, body = %s", status, body)
+	}
+
+	status, body = v2Request(t, client, server.URL, http.MethodGet, base+"/characters/char_su_he/view", nil)
+	if status != http.StatusOK || !bytes.Contains(body, []byte("granary_gap")) {
+		t.Fatalf("actor view status = %d, body = %s", status, body)
+	}
+}
+
 func TestV2ReadOnlyAPIs(t *testing.T) {
 	server := v2APITestServer(t)
 	defer server.Close()

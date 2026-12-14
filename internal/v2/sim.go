@@ -15,6 +15,7 @@ var (
 	ErrWorldChanged    = errors.New("v2: world head changed during simulation")
 	ErrMissingIdemKey  = errors.New("v2: Idempotency-Key is required")
 	ErrInvalidRunCount = errors.New("v2: run count must be between 1 and 30")
+	ErrActorNotFound   = errors.New("v2: actor not found")
 )
 
 type stockKey struct {
@@ -24,14 +25,15 @@ type stockKey struct {
 
 // SimState 是一次命令开始时读到的完整一致视图。
 type SimState struct {
-	World     World
-	Entities  map[string]Entity
-	Stocks    map[stockKey]Stock
-	Rules     map[string]Rule
-	Profiles  map[string]CharacterProfile
-	Goals     map[string][]Goal
-	Knowledge map[string][]Knowledge
-	Relations []Relation
+	World         World
+	Entities      map[string]Entity
+	Stocks        map[stockKey]Stock
+	Rules         map[string]Rule
+	Profiles      map[string]CharacterProfile
+	Goals         map[string][]Goal
+	Knowledge     map[string][]Knowledge
+	ActorMemories map[string][]Memory
+	Relations     []Relation
 }
 
 // Snapshot 在一次读阶段内装载全部领域数据，不在遍历中发起嵌套查询。
@@ -43,7 +45,8 @@ func (s *Store) Snapshot(ctx context.Context, worldID string) (SimState, error) 
 	out := SimState{
 		World: world, Entities: map[string]Entity{}, Stocks: map[stockKey]Stock{},
 		Rules: map[string]Rule{}, Profiles: map[string]CharacterProfile{},
-		Goals: map[string][]Goal{}, Knowledge: map[string][]Knowledge{}, Relations: []Relation{},
+		Goals: map[string][]Goal{}, Knowledge: map[string][]Knowledge{},
+		ActorMemories: map[string][]Memory{}, Relations: []Relation{},
 	}
 
 	entities, err := s.ListEntities(ctx, worldID, "")
@@ -136,6 +139,26 @@ func (s *Store) Snapshot(ctx context.Context, worldID string) (SimState, error) 
 		return SimState{}, err
 	}
 	knowledge.Close()
+
+	memories, err := s.db.QueryContext(ctx, `SELECT id,owner_id,at_tick,summary,source_seq,salience_bp
+		FROM character_memory WHERE world_id = ? ORDER BY at_tick DESC, id`, worldID)
+	if err != nil {
+		return SimState{}, err
+	}
+	for memories.Next() {
+		var mem Memory
+		if err := memories.Scan(&mem.ID, &mem.OwnerID, &mem.AtTick, &mem.Summary, &mem.SourceSeq, &mem.SalienceBP); err != nil {
+			memories.Close()
+			return SimState{}, err
+		}
+		mem.WorldID = worldID
+		out.ActorMemories[mem.OwnerID] = append(out.ActorMemories[mem.OwnerID], mem)
+	}
+	if err := memories.Err(); err != nil {
+		memories.Close()
+		return SimState{}, err
+	}
+	memories.Close()
 
 	out.Relations, err = s.ListRelations(ctx, worldID)
 	return out, err
@@ -264,27 +287,47 @@ type proposalRecord struct {
 
 // candidate 是规则或模型产生的行动候选，尚未被授权执行。
 type candidate struct {
-	ActorID  string         `json:"actorId"`
-	Issuer   string         `json:"issuer"`
-	Kind     string         `json:"kind"`
-	TargetID string         `json:"targetId"`
-	Args     map[string]any `json:"args"`
-	Facts    []string       `json:"facts"`
-	Level    int            `json:"level"`
+	ActorID    string         `json:"actorId"`
+	Issuer     string         `json:"issuer"`
+	Kind       string         `json:"kind"`
+	TargetID   string         `json:"targetId"`
+	Args       map[string]any `json:"args"`
+	Facts      []string       `json:"facts"`
+	Level      int            `json:"level"`
+	ProposalID string         `json:"proposalId,omitempty"`
 }
 
 // Engine 编排日 Tick、规则、提案校验与事件提交。
 type Engine struct {
-	store  *Store
-	log    *slog.Logger
-	nextID func() string
+	store            *Store
+	log              *slog.Logger
+	nextID           func() string
+	provider         DecisionProvider
+	modelCallsPerRun int
 }
 
 func NewEngine(store *Store, logger *slog.Logger) *Engine {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Engine{store: store, log: logger, nextID: newV2ID}
+	return &Engine{store: store, log: logger, nextID: newV2ID, modelCallsPerRun: 1}
+}
+
+// SetProvider 注册可选模型决策器；未设置时全部由 L0/L1 驱动。
+func (e *Engine) SetProvider(provider DecisionProvider) {
+	e.provider = provider
+}
+
+// ActorView 供前端检查人物决策依据。
+func (e *Engine) ActorView(ctx context.Context, worldID, actorID string) (ActorView, error) {
+	state, err := e.store.Snapshot(ctx, worldID)
+	if err != nil {
+		return ActorView{}, err
+	}
+	if _, ok := state.Profiles[actorID]; !ok {
+		return ActorView{}, ErrActorNotFound
+	}
+	return e.buildActorView(&state, actorID, state.World.TickNo), nil
 }
 
 func newV2ID() string {
@@ -366,6 +409,8 @@ func (e *Engine) Run(ctx context.Context, cmd RunCommand) (RunResult, error) {
 	knowledge := []knowledgeAdd{}
 	proposals := []proposalRecord{}
 	executed, rejected := 0, 0
+	degraded := false
+	modelCalls := 0
 
 	for i := 0; i < cmd.Count; i++ {
 		tickNo := fromTick + int64(i) + 1
@@ -390,10 +435,46 @@ func (e *Engine) Run(ctx context.Context, cmd RunCommand) (RunResult, error) {
 			}
 		}
 		cands := decideL1(&state, tickNo, issuer)
+		for _, ready := range e.readyProposals(ctx, cmd.WorldID) {
+			cands = append(cands, candidate{
+				ActorID: ready.ActorID, Issuer: ready.Issuer, Kind: ready.Kind, TargetID: ready.TargetID,
+				Args: decodeObject(ready.ArgsJSON), Facts: decodeStringSlice(ready.FactsJSON), Level: 2,
+				ProposalID: ready.ID,
+			})
+		}
+		if e.provider != nil && modelCalls < e.modelCallsPerRun {
+			modelCalls++
+			view := e.buildActorView(&state, "char_han_jin", tickNo)
+			cand, err := e.provider.Decide(ctx, view)
+			if err != nil {
+				degraded = true
+				events = append(events, eventSpec{
+					TickNo: tickNo, ActorID: "char_han_jin", Kind: "AgentDegraded", Class: "Canon",
+					Summary:  "模型决策失败，降级为 L1 规则",
+					CauseIdx: -1, Payload: map[string]any{"reason": err.Error()},
+				})
+			} else {
+				replaced := false
+				for idx := range cands {
+					if cands[idx].ActorID == "char_han_jin" {
+						cands[idx] = cand
+						replaced = true
+						break
+					}
+				}
+				if !replaced {
+					cands = append(cands, cand)
+				}
+			}
+		}
 		for _, cand := range cands {
 			result := validateCandidate(&state, cand, tickNo, alertIdx)
+			proposalID := cand.ProposalID
+			if proposalID == "" {
+				proposalID = "prop_" + e.nextID() + "_" + cand.ActorID
+			}
 			record := proposalRecord{
-				ID: "prop_" + e.nextID() + "_" + cand.ActorID, ActorID: cand.ActorID, Issuer: cand.Issuer,
+				ID: proposalID, ActorID: cand.ActorID, Issuer: cand.Issuer,
 				Kind: cand.Kind, TargetID: cand.TargetID, Args: cand.Args, Facts: cand.Facts,
 				Status: "rejected", Reason: result.reason, BaseSeq: fromSeq + int64(len(events)), CreatedMS: time.Now().UnixMilli(),
 			}
@@ -429,7 +510,7 @@ func (e *Engine) Run(ctx context.Context, cmd RunCommand) (RunResult, error) {
 	runID := "run_" + e.nextID()
 	result := RunResult{
 		RunID: runID, FromTick: fromTick, ToTick: toTick, FromSeq: fromSeq, ToSeq: toSeq,
-		Executed: executed, Rejected: rejected, Degraded: false, Status: "completed",
+		Executed: executed, Rejected: rejected, Degraded: degraded, Status: "completed",
 	}
 	receiptJSON := mustJSON(result)
 
@@ -488,6 +569,23 @@ func (e *Engine) Run(ctx context.Context, cmd RunCommand) (RunResult, error) {
 		return RunResult{}, err
 	}
 	return result, nil
+}
+
+func decodeStringSlice(raw string) []string {
+	out := []string{}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return []string{}
+	}
+	return out
+}
+
+func (e *Engine) readyProposals(ctx context.Context, worldID string) []Proposal {
+	items, err := e.store.Proposals(ctx, worldID, "ready")
+	if err != nil {
+		e.log.Error("v2 load ready proposals", "err", err)
+		return nil
+	}
+	return items
 }
 
 func int64FromPayload(payload map[string]any, key string) int64 {

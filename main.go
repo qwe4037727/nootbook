@@ -64,7 +64,12 @@ func run(addr, dataDir string, logger *slog.Logger) error {
 		if err != nil {
 			return fmt.Errorf("open v2 store: %w", err)
 		}
-		v2Handler = v2.NewHTTP(v2Store, staticFS, logger)
+		v2HTTP := v2.NewHTTP(v2Store, staticFS, logger)
+		if provider := v2.NewLLMProviderFromEnv(logger); provider != nil {
+			v2HTTP.SetProvider(provider)
+			logger.Info("v2 model provider enabled")
+		}
+		v2Handler = v2HTTP
 		logger.Info("v2 demo routes enabled", "prefix", "/api/v2/, /v2/")
 	}
 
