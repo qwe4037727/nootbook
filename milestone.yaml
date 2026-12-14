@@ -48,3 +48,6 @@ milestones:
     enabled: true
   m7:
     enabled: true
+  # V2 世界模拟 Demo：独立开关，默认关闭；缺字段或未配置时不启用。
+  v2:
+    enabled: false

@@ -36,6 +36,7 @@ type fileConfig struct {
 		M5 m1Setting      `yaml:"m5"`
 		M6 featureSetting `yaml:"m6"`
 		M7 featureSetting `yaml:"m7"`
+		V2 featureSetting `yaml:"v2"`
 	} `yaml:"milestones"`
 }
 
@@ -48,6 +49,7 @@ type Config struct {
 	M5Enabled bool
 	M6Enabled bool
 	M7Enabled bool
+	V2Enabled bool
 	Defaults  map[string]agentruntime.AgentDefaults
 	Source    string
 }
@@ -119,6 +121,9 @@ func apply(cfg *Config, parsed fileConfig) {
 	}
 	if parsed.Milestones.M7.Enabled != nil {
 		cfg.M7Enabled = *parsed.Milestones.M7.Enabled
+	}
+	if parsed.Milestones.V2.Enabled != nil {
+		cfg.V2Enabled = *parsed.Milestones.V2.Enabled
 	}
 	applyAgentSettings(cfg, parsed.Milestones.M1.Agents)
 	applyAgentSettings(cfg, parsed.Milestones.M5.Agents)

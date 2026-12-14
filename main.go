@@ -16,6 +16,7 @@ import (
 
 	"novelagent/internal/app"
 	"novelagent/internal/project"
+	"novelagent/internal/v2"
 )
 
 //go:embed web
@@ -56,8 +57,14 @@ func run(addr, dataDir string, logger *slog.Logger) error {
 	}
 	defer projects.Stop()
 
+	var v2Handler http.Handler
+	if projects.V2Enabled() {
+		v2Handler = v2.NewStubHTTP(logger)
+		logger.Info("v2 demo routes enabled", "prefix", "/api/v2/, /v2/")
+	}
+
 	httpServer := &http.Server{
-		Handler:           app.NewRouter(projects, staticFS, logger),
+		Handler:           app.NewRouter(projects, staticFS, logger, v2Handler),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}

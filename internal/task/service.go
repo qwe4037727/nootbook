@@ -443,7 +443,7 @@ func (s *Service) runContinueBatch(ctx context.Context, task novel.Task, seq uin
 			s.fail(task, result, err)
 			return
 		}
-		committed, err := s.commitBatchDraft(ctx, draft)
+		_, err = s.commitBatchDraft(ctx, draft)
 		if err != nil {
 			s.fail(task, result, fmt.Errorf("recover chapter %d commit: %w", result.PendingOrdinal+1, err))
 			return

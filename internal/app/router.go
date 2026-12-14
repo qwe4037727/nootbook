@@ -26,12 +26,15 @@ type Router struct {
 	static  fs.FS
 	log     *slog.Logger
 	mux     *http.ServeMux
+	v2      http.Handler
 
 	mu       sync.Mutex
 	handlers map[string]http.Handler
 }
 
-func NewRouter(manager *project.Manager, static fs.FS, logger *slog.Logger) http.Handler {
+// NewRouter 接收可选的 V2 Demo 处理器。未传入时 /v2/ 与 /api/v2/ 一律 404，
+// 不会回落到默认项目，也不会被静态文件服务意外命中。
+func NewRouter(manager *project.Manager, static fs.FS, logger *slog.Logger, v2 ...http.Handler) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -40,6 +43,9 @@ func NewRouter(manager *project.Manager, static fs.FS, logger *slog.Logger) http
 		static:   static,
 		log:      logger,
 		handlers: make(map[string]http.Handler),
+	}
+	if len(v2) > 0 {
+		r.v2 = v2[0]
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/projects", r.handleListProjects)
@@ -53,7 +59,22 @@ func NewRouter(manager *project.Manager, static fs.FS, logger *slog.Logger) http
 	return r
 }
 
+func isV2Path(path string) bool {
+	return path == "/v2" || strings.HasPrefix(path, "/v2/") ||
+		path == "/api/v2" || strings.HasPrefix(path, "/api/v2/")
+}
+
 func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if isV2Path(req.URL.Path) {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.v2 == nil {
+			writeError(w, http.StatusNotFound, "not found")
+			return
+		}
+		r.v2.ServeHTTP(w, req)
+		return
+	}
+
 	globalCost := req.URL.Path == "/api/cost/global" && r.manager.M5Enabled()
 	if strings.HasPrefix(req.URL.Path, "/api/projects") || globalCost {
 		w.Header().Set("Cache-Control", "no-store")

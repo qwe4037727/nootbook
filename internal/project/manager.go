@@ -331,6 +331,11 @@ func (m *Manager) M5Enabled() bool {
 	return m.milestone.M5Enabled
 }
 
+// V2Enabled 报告世界模拟 Demo 是否启用；与旧里程碑相互独立。
+func (m *Manager) V2Enabled() bool {
+	return m.milestone.V2Enabled
+}
+
 func (m *Manager) Get(id string) (Info, error) {
 	if id == "" {
 		id = DefaultID
