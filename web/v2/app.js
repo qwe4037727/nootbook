@@ -1,261 +1,151 @@
-(() => {
+(function () {
   "use strict";
+  const TW = window.TW, S = TW.S, $ = TW.$, esc = TW.esc, list = TW.list, api = TW.api;
 
-  const WORLD = "ash-kingdom";
-  const routes = ["world", "characters", "timeline", "simulation", "intervene"];
-  const state = { world: null, lastRun: null, model: "未配置" };
+  const pages = { world: "世界全景", map: "世界地图", characters: "人物与社会", timeline: "世界演变", simulation: "世界控制台" };
+  const icons = [
+    "M12 2a10 10 0 1 0 .01 0 M2 12h20 M12 2q-10 10 0 20q10-10 0-20",
+    "M2 5l7-3 6 3 7-3v17l-7 3-6-3-7 3z M9 2v17M15 5v17",
+    "M10 4a4 4 0 1 0 .1 0 M2 21q0-12 16 0z M17 5q6 3 0 7 M18 15q4 1 4 6",
+    "M3 11a9 9 0 1 1 2 7 M3 5v6h6 M12 7v6l4 2",
+    "M2 6h6m4 0h10 M2 17h11m4 0h5 M10 4a2 2 0 1 0 .1 0M15 15a2 2 0 1 0 .1 0"
+  ];
 
-  const el = (tag, text = "", cls = "") => {
-    const node = document.createElement(tag);
-    if (text) node.textContent = text;
-    if (cls) node.className = cls;
-    return node;
+  TW.controls = function controls() {
+    const footer = $("footer");
+    if (!footer || !S.data) return;
+    const day = S.data.world.tickNo;
+    const disabled = S.busy || S.playing ? "disabled" : "";
+    footer.innerHTML = `<div class="date"><small class="${S.playing ? "live" : ""}">●　${S.busy ? "同步中" : S.playing ? "自动推进中（逐日调用单步 API）" : "已暂停"}</small>第 ${day} 日</div>
+      <button class="play" data-action="play" title="${S.playing ? "暂停自动推进" : "开始或恢复自动推进"}" ${S.busy && !S.playing ? "disabled" : ""}>${S.playing ? "Ⅱ" : "▶"}</button>
+      <select id="speed" aria-label="自动推进速度" title="1× 每次结算后等待 4 秒">${list([1, 2, 4], n => `<option value="${n}" ${n === S.speed ? "selected" : ""}>${n}×</option>`)}</select>
+      <div class="track">${list(Array.from({ length: Math.min(day + 1, 7) }, (_, i) => day - Math.min(day, 6) + i), n => `<button data-day="${n}" title="查看第 ${n} 日事件">${n} 日</button>`)}</div>
+      <button data-action="step" ${disabled}>▸│　推进 1 日</button><button data-action="batch" ${disabled}>快进 30 日　»</button>`;
   };
 
-  const api = async (path, options = {}) => {
-    const response = await fetch(path, {
-      ...options,
-      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-    });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(body.error || body.code || `HTTP ${response.status}`);
-    return body;
-  };
-
-  const idem = (prefix) => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const status = (message, error = false) => {
-    const node = document.getElementById("status");
-    node.textContent = message;
-    node.classList.toggle("error", error);
-  };
-
-  function table(headers, rows) {
-    const root = el("table");
-    const thead = el("thead");
-    const headRow = el("tr");
-    headers.forEach((h) => headRow.append(el("th", h)));
-    thead.append(headRow);
-    const tbody = el("tbody");
-    rows.forEach((cells) => {
-      const tr = el("tr");
-      cells.forEach((cell) => {
-        const td = el("td");
-        if (cell && typeof cell === "object" && cell.nodeType) td.append(cell);
-        else td.textContent = cell == null ? "–" : String(cell);
-        tr.append(td);
-      });
-      tbody.append(tr);
-    });
-    root.append(thead, tbody);
-    return root;
-  }
-
-  async function loadWorld() {
-    try {
-      state.world = await api(`/api/v2/worlds/${WORLD}/state`);
-      document.getElementById("worldTitle").textContent = state.world.world.name;
-      document.getElementById("tickLabel").textContent = `第 ${state.world.world.tickNo} 日`;
-      document.getElementById("seqLabel").textContent = `seq ${state.world.world.headSeq}`;
-      status(`世界已载入，事件 ${state.world.eventCount} 条。`);
-      try {
-        const rules = await api(`/api/v2/worlds/${WORLD}/rules`);
-        state.model = rules.some((r) => r.opcode === "ALLOW_REQUEST_AID" && r.enabled) ? "规则可用" : "规则受限";
-      } catch (_) { /* 规则读取失败不影响首屏 */ }
-      document.getElementById("modelLabel").textContent = `模型：${state.model}`;
-    } catch (err) {
-      status(`尚未创建世界：${err.message}`, true);
-    }
-  }
-
-  async function createWorld() {
-    status("正在创建灰烬王国…");
-    try {
-      await api("/api/v2/worlds", {
-        method: "POST",
-        headers: { "Idempotency-Key": idem("create") },
-        body: JSON.stringify({ key: "ash-kingdom" }),
-      });
-      await loadWorld();
-      await renderAll();
-    } catch (err) {
-      status(`创建失败：${err.message}`, true);
-    }
-  }
-
-  async function run(count, label) {
-    if (!state.world) {
-      status("请先创建世界。", true);
+  TW.render = function render() {
+    S.route = location.hash.slice(1);
+    if (S.route === "intervene") S.route = "simulation";
+    if (!Object.hasOwn(pages, S.route)) S.route = "world";
+    $("nav").innerHTML = list(Object.keys(pages), (key, i) =>
+      `<a class="${key === S.route ? "active" : ""}" href="#${key}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><path d="${icons[i]}"/></svg>${pages[key]}</a>`);
+    const main = $("main");
+    if (!S.data) {
+      main.className = "empty-page";
+      main.innerHTML = `<section class="empty"><h1>灰烬王国</h1><button class="box" data-action="${S.missing ? "create" : "refresh"}">${S.missing ? "创建灰烬王国" : "重新连接"}</button></section>`;
       return;
     }
-    status(`${label} 进行中…`);
-    try {
-      state.lastRun = await api(`/api/v2/worlds/${WORLD}/runs`, {
-        method: "POST",
-        headers: { "Idempotency-Key": idem("run") },
-        body: JSON.stringify({ mode: count === 1 ? "step" : "batch", count }),
-      });
-      await loadWorld();
-      await renderAll();
-      status(`${label} 完成：第 ${state.lastRun.fromTick} → ${state.lastRun.toTick} 日，执行 ${state.lastRun.executed}，拒绝 ${state.lastRun.rejected}${state.lastRun.degraded ? "，发生降级" : ""}。`);
-    } catch (err) {
-      status(`${label} 失败：${err.message}`, true);
+    main.className = S.route;
+    main.innerHTML = ({
+      world: TW.home, map: TW.mapView, characters: TW.society,
+      timeline: TW.timeline, simulation: TW.consoleView
+    })[S.route]();
+    TW.controls();
+    TW.decorate();
+    if (S.route === "map") TW.bindMap();
+    if (S.route === "characters") TW.perspective();
+    if (S.route === "simulation") TW.bindForm();
+    if (S.route === "world" && S.tickChanged) TW.flashTime();
+    if (S.route === "timeline" && $(".selected")) {
+      $("article").scrollTop = Math.max(0, $(".selected").offsetTop - innerHeight * 0.42);
     }
-  }
+  };
 
-  async function renderWorld() {
-    const root = document.getElementById("worldCards");
-    root.replaceChildren();
-    if (!state.world) return;
-    const cards = [
-      ["世界日", state.world.world.tickNo], ["事件序号", state.world.world.headSeq],
-      ["实体", state.world.entityCount], ["人物", state.world.characterCount],
-      ["关系", state.world.relationCount], ["规则", state.world.ruleCount],
-    ];
-    cards.forEach(([label, value]) => {
-      const card = el("div", "", "card");
-      card.append(el("span", label), el("strong", String(value)));
-      root.append(card);
-    });
-
-    document.getElementById("stocks").replaceChildren(table(
-      ["实体", "资源", "数量", "单位"],
-      state.world.stocks.map((s) => [s.entityId, s.resourceKey, s.amount, s.unit]),
-    ));
-
-    const relations = await api(`/api/v2/worlds/${WORLD}/relations`).catch(() => []);
-    document.getElementById("relations").replaceChildren(table(
-      ["起点", "关系", "终点", "强度"],
-      relations.map((r) => [r.srcId, r.kind, r.dstId, r.strength]),
-    ));
-  }
-
-  async function renderCharacters() {
-    const root = document.getElementById("characters");
-    root.replaceChildren(el("p", "读取人物…"));
-    const characters = await api(`/api/v2/worlds/${WORLD}/characters`).catch(() => []);
-    root.replaceChildren();
-    for (const item of characters) {
-      const card = el("div", "", "card char");
-      card.append(el("h3", `${item.entity.name} · ${item.profile.role}`));
-      card.append(el("p", item.profile.persona));
-      item.goals.forEach((goal) => card.append(el("span", `目标：${goal.description}（优先级 ${goal.priority}）`, "tag")));
-      const [memories, knowledge, view] = await Promise.all([
-        api(`/api/v2/worlds/${WORLD}/characters/${item.entity.id}/memory`).catch(() => []),
-        api(`/api/v2/worlds/${WORLD}/characters/${item.entity.id}/knowledge`).catch(() => []),
-        api(`/api/v2/worlds/${WORLD}/characters/${item.entity.id}/view`).catch(() => null),
-      ]);
-      knowledge.forEach((k) => card.append(el("span", `${k.class}: ${k.claim}`, `tag ${k.class.toLowerCase()}`)));
-      memories.slice(0, 3).forEach((m) => card.append(el("span", `记忆：${m.summary}`, "tag")));
-      if (view) card.append(el("p", `可见动作：${view.allowedActions.join(" / ")}`));
-      root.append(card);
+  document.addEventListener("click", e => {
+    // 关系线与关系标签是 SVG/SMALL 元素，不是按钮。
+    const relation = e.target.closest("[data-rel]");
+    const button = e.target.closest("button");
+    if (!button && relation) {
+      S.relSelected = relation.dataset.rel;
+      TW.preserve(TW.render);
+      return;
     }
-  }
-
-  async function renderTimeline() {
-    const root = document.getElementById("timeline");
-    root.replaceChildren(el("p", "读取事件…"));
-    const events = await api(`/api/v2/worlds/${WORLD}/events?limit=200`).catch(() => []);
-    const rows = events.map((event) => [
-      event.seq, event.tickNo, event.actorId || "—", event.kind, event.summary, event.causeSeq || "—",
-    ]);
-    root.replaceChildren(table(["seq", "日", "主体", "类型", "摘要", "原因 seq"], rows));
-  }
-
-  async function renderSimulation() {
-    const result = document.getElementById("runResult");
-    const proposals = document.getElementById("runProposals");
-    result.replaceChildren();
-    if (!state.lastRun) result.textContent = "尚未运行。";
-    else {
-      result.append(el("p", `运行 ${state.lastRun.runId}：${state.lastRun.fromTick} → ${state.lastRun.toTick} 日`));
-      result.append(el("p", `事件区间 ${state.lastRun.fromSeq} → ${state.lastRun.toSeq}；执行 ${state.lastRun.executed}，拒绝 ${state.lastRun.rejected}，降级 ${state.lastRun.degraded ? "是" : "否"}`));
+    if (!button) return;
+    const d = button.dataset;
+    if (d.focus) {
+      S.focus = d.focus;
+      S.located = Number(d.locate) || 0;
+      Object.assign(S.camera, { x: 0, y: 0, z: 1 });
+      TW.go("map");
+      return;
     }
-    const items = await api(`/api/v2/worlds/${WORLD}/proposals`).catch(() => []);
-    proposals.replaceChildren(table(
-      ["提案", "主体", "类型", "状态", "原因"],
-      items.slice(0, 30).map((p) => [p.id.slice(-12), p.actorId || "—", p.kind, p.status, p.reason || "—"]),
-    ));
-  }
-
-  async function renderIntervene() {
-    const characters = await api(`/api/v2/worlds/${WORLD}/characters`).catch(() => []);
-    const actorSelect = document.getElementById("proposalActor");
-    actorSelect.replaceChildren(...characters.map((c) => new Option(c.entity.name, c.entity.id)));
-
-    const rules = await api(`/api/v2/worlds/${WORLD}/rules`).catch(() => []);
-    const root = document.getElementById("rules");
-    root.replaceChildren();
-    rules.forEach((rule) => {
-      const row = el("div", "", "rule-row");
-      row.append(el("span", `${rule.opcode} · 优先级 ${rule.priority}`));
-      const button = el("button", rule.enabled ? "停用" : "启用");
-      button.type = "button";
-      button.addEventListener("click", async () => {
-        button.disabled = true;
-        try {
-          await api(`/api/v2/worlds/${WORLD}/rules/${rule.id}`, {
-            method: "PUT",
-            body: JSON.stringify({ enabled: !rule.enabled }),
-          });
-          await renderIntervene();
-          await loadWorld();
-        } catch (err) {
-          status(`规则切换失败：${err.message}`, true);
-        }
+    if (d.person) { S.person = d.person; S.relSelected = ""; TW.go("characters"); return; }
+    if (d.event) { S.selected = Number(d.event); TW.go("timeline"); return; }
+    if (d.timelineCity) { S.tf.city = d.timelineCity; S.tf.page = 0; TW.go("timeline"); return; }
+    if (d.timelinePerson) { S.tf.char = d.timelinePerson; S.tf.page = 0; TW.go("timeline"); return; }
+    if (d.day) {
+      const event = S.events.find(x => x.tickNo === Number(d.day) && x.kind === "DailySettled") ||
+        S.events.find(x => x.tickNo === Number(d.day));
+      if (!event) return TW.notify("该日没有事件记录");
+      S.selected = event.seq; TW.go("timeline"); return;
+    }
+    if (d.layer) { S.layers[d.layer] = !S.layers[d.layer]; TW.preserve(TW.render); return; }
+    if (d.zoom) {
+      if (Number(d.zoom) === 0) { Object.assign(S.camera, { x: 0, y: 0, z: 1 }); TW.transform(); }
+      else TW.zoom(Number(d.zoom));
+      return;
+    }
+    if (d.rule) {
+      const r = S.rules.find(x => x.id === d.rule);
+      TW.update(async () => {
+        await api(`rules/${encodeURIComponent(r.id)}`, { enabled: !r.enabled }, "PUT");
+        return `${TW.policies[r.opcode]?.name || r.opcode}${r.enabled ? "已停用" : "已启用"}`;
       });
-      row.append(button);
-      root.append(row);
-    });
-  }
-
-  async function renderAll() {
-    const route = (location.hash || "#world").slice(1);
-    routes.forEach((name) => {
-      document.getElementById(`view-${name}`).classList.toggle("active", name === route);
-      document.querySelectorAll("[data-route]").forEach((link) => {
-        link.classList.toggle("active", link.dataset.route === route);
-      });
-    });
-    if (!state.world) return;
-    if (route === "world") await renderWorld();
-    if (route === "characters") await renderCharacters();
-    if (route === "timeline") await renderTimeline();
-    if (route === "simulation") await renderSimulation();
-    if (route === "intervene") await renderIntervene();
-  }
-
-  document.getElementById("createBtn").addEventListener("click", createWorld);
-  document.getElementById("stepBtn").addEventListener("click", () => run(1, "单步"));
-  document.getElementById("batchBtn").addEventListener("click", () => run(30, "30 日批量"));
-  document.getElementById("refreshBtn").addEventListener("click", async () => {
-    await loadWorld();
-    await renderAll();
-  });
-  window.addEventListener("hashchange", renderAll);
-
-  document.getElementById("proposalForm").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const parseJSON = (value, fallback) => {
-      try { return JSON.parse(value || "null") ?? fallback; } catch (_) { return fallback; }
-    };
-    const payload = {
-      actorId: document.getElementById("proposalActor").value,
-      kind: document.getElementById("proposalKind").value,
-      targetId: document.getElementById("proposalTarget").value,
-      args: parseJSON(document.getElementById("proposalArgs").value, {}),
-      facts: parseJSON(document.getElementById("proposalFacts").value, []),
-    };
-    try {
-      await api(`/api/v2/worlds/${WORLD}/proposals`, {
-        method: "POST",
-        headers: { "Idempotency-Key": idem("proposal") },
-        body: JSON.stringify(payload),
-      });
-      status("提案已排队，执行单步后生效。");
-    } catch (err) {
-      status(`提交失败：${err.message}`, true);
+      return;
+    }
+    if (d.feed) { S.feedOpen[d.feed] = !S.feedOpen[d.feed]; TW.preserve(TW.render); return; }
+    if (d.page) { S.tf.page = Number(d.page); TW.preserve(TW.render); return; }
+    if (d.mode) { S.tf.mode = d.mode; S.tf.page = 0; TW.preserve(TW.render); return; }
+    if (d.rel) { S.relSelected = d.rel; TW.preserve(TW.render); return; }
+    switch (d.action) {
+      case "refresh": TW.update(); break;
+      case "create": TW.update(async () => { await api("/api/v2/worlds", { key: "ash-kingdom" }); }); break;
+      case "step": TW.run(1); break;
+      case "batch": TW.run(30); break;
+      case "play":
+        S.playing = !S.playing;
+        clearTimeout(S.timer);
+        TW.controls();
+        if (S.playing) TW.run(1);
+        else TW.notify("已暂停自动推进（已经发出的请求仍会完成）");
+        break;
+      case "feed-more": S.feedExpanded = !S.feedExpanded; TW.preserve(TW.render); break;
+      case "filter-reset":
+        Object.assign(S.tf, { mode: "all", char: "", city: "", kind: "", q: "", page: 0 });
+        TW.preserve(TW.render);
+        break;
+      case "clear-rel": S.relSelected = ""; TW.preserve(TW.render); break;
     }
   });
 
-  loadWorld().then(renderAll);
+  document.addEventListener("change", e => {
+    if (e.target.id === "speed") {
+      S.speed = Number(e.target.value);
+      if (S.playing && !S.busy) TW.schedule();
+      return;
+    }
+    if (["eventChar", "eventCity", "eventKind"].includes(e.target.name)) {
+      S.tf[e.target.name === "eventChar" ? "char" : e.target.name === "eventCity" ? "city" : "kind"] = e.target.value;
+      S.tf.page = 0;
+      TW.preserve(TW.render);
+    }
+  });
+
+  let searchTimer;
+  document.addEventListener("input", e => {
+    if (e.target.name !== "eventQuery") return;
+    const value = e.target.value;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      S.tf.q = value;
+      S.tf.page = 0;
+      TW.preserve(TW.render);
+    }, 180);
+  });
+
+  window.addEventListener("hashchange", TW.render);
+  window.addEventListener("resize", () => { if ($(".atlas")) TW.transform(); });
+  window.addEventListener("pagehide", () => TW.stopAuto());
+
+  TW.update();
 })();

@@ -350,7 +350,7 @@ func (h *HTTP) handleCreateProposal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kind := strings.TrimSpace(req.Kind)
-	allowed := map[string]bool{"RequestAid": true, "Investigate": true, "Trade": true, "OpenGranary": true}
+	allowed := map[string]bool{"RequestAid": true, "Investigate": true, "Trade": true, "OpenGranary": true, "Rationing": true, "OrganizeProduction": true, "Appease": true}
 	if !allowed[kind] {
 		h.writeError(w, http.StatusBadRequest, "invalid_kind", "不支持的行动类型")
 		return

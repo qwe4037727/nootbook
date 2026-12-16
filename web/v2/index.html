@@ -1,91 +1,27 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>The World V2 · 灰烬王国</title>
-  <link rel="stylesheet" href="/v2/theme.css">
-  <script src="/v2/app.js" defer></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The World V2 · 灰烬王国</title>
+<link rel="stylesheet" href="/v2/theme.css">
+<script defer src="/v2/api.js"></script>
+<script defer src="/v2/state.js"></script>
+<script defer src="/v2/world.js"></script>
+<script defer src="/v2/map.js"></script>
+<script defer src="/v2/characters.js"></script>
+<script defer src="/v2/timeline.js"></script>
+<script defer src="/v2/simulation.js"></script>
+<script defer src="/v2/app.js"></script>
 </head>
 <body>
-  <div class="cosmos" aria-hidden="true"></div>
-  <div class="shell">
-    <aside class="rail">
-      <div class="brand">✧ THE WORLD <small>V2 DEMO</small></div>
-      <nav aria-label="V2 导航">
-        <a href="#world" data-route="world">◎ 世界状态</a>
-        <a href="#characters" data-route="characters">♧ 人物</a>
-        <a href="#timeline" data-route="timeline">▤ 事件时间线</a>
-        <a href="#simulation" data-route="simulation">▷ 模拟控制</a>
-        <a href="#intervene" data-route="intervene">✎ 干预</a>
-      </nav>
-      <a class="back" href="/">← 返回 V1 工作台</a>
-    </aside>
-    <main>
-      <header class="topbar">
-        <div>
-          <p class="kicker">灰烬王国 · 单世界主线</p>
-          <h1 id="worldTitle">The World V2</h1>
-        </div>
-        <div class="headline">
-          <span id="tickLabel">第 – 日</span>
-          <span id="seqLabel">seq –</span>
-          <span id="modelLabel">模型：未配置</span>
-        </div>
-      </header>
-      <div class="actions">
-        <button id="createBtn" type="button">创建灰烬王国</button>
-        <button id="stepBtn" type="button" class="primary">单步 1 日</button>
-        <button id="batchBtn" type="button">批量 30 日</button>
-        <button id="refreshBtn" type="button">刷新</button>
-      </div>
-      <p id="status" class="status" role="status">正在读取世界…</p>
-
-      <section id="view-world" class="view">
-        <h2>世界状态</h2>
-        <div id="worldCards" class="cards"></div>
-        <h3>资源库存</h3>
-        <div id="stocks"></div>
-        <h3>关系</h3>
-        <div id="relations"></div>
-      </section>
-
-      <section id="view-characters" class="view">
-        <h2>人物 · 目标 · 记忆 · 知识</h2>
-        <div id="characters"></div>
-      </section>
-
-      <section id="view-timeline" class="view">
-        <h2>事件时间线</h2>
-        <div id="timeline"></div>
-      </section>
-
-      <section id="view-simulation" class="view">
-        <h2>模拟控制</h2>
-        <div id="runResult" class="panel">尚未运行。</div>
-        <h3>最近提案</h3>
-        <div id="runProposals"></div>
-      </section>
-
-      <section id="view-intervene" class="view">
-        <h2>作者干预</h2>
-        <form id="proposalForm" class="panel form">
-          <label>人物 <select id="proposalActor"></select></label>
-          <label>行动 <select id="proposalKind">
-            <option value="OpenGranary">OpenGranary 开仓</option>
-            <option value="RequestAid">RequestAid 求援</option>
-            <option value="Investigate">Investigate 调查</option>
-            <option value="Trade">Trade 交易</option>
-          </select></label>
-          <label>目标实体 ID <input id="proposalTarget" value="city_ash_capital" required></label>
-          <label>参数 JSON <textarea id="proposalArgs" rows="3">{"amount":50}</textarea></label>
-          <label>事实引用 JSON <textarea id="proposalFacts" rows="2">[]</textarea></label>
-          <button type="submit">提交提案（下一 Tick 执行）</button>
-        </form>
-        <h3>规则开关</h3>
-        <div id="rules"></div>
-      </section>
-    </main>
-  </div>
+<header>
+  <a class="brand" href="#world"><svg viewBox="0 0 48 48" width="42" fill="none" stroke="currentColor"><circle cx="24" cy="24" r="16"/><ellipse cx="24" cy="24" rx="24" ry="7" transform="rotate(-36 24 24)"/><path fill="currentColor" d="M24 3l3 17 11 4-11 3-3 17-3-17-11-3 11-4z"/></svg>THE WORLD</a>
+  <nav></nav>
+  <div class="tools"><button data-action="refresh" title="刷新世界" aria-label="刷新世界">↻</button><a href="/">返回 V1 ↗</a></div>
+</header>
+<main>正在载入世界…</main>
+<footer></footer>
+<div id="status" role="status"></div>
 </body>
 </html>

@@ -117,11 +117,22 @@ func TestV2RunAPI(t *testing.T) {
 		t.Fatalf("get run status = %d, body = %s", status, body)
 	}
 	status, body = v2Request(t, client, server.URL, http.MethodGet, base+"/proposals", nil)
-	if status != http.StatusOK || !bytes.Contains(body, []byte("RequestAid")) {
+	if status != http.StatusOK {
 		t.Fatalf("proposals status = %d, body = %s", status, body)
 	}
+	var proposals []Proposal
+	decodeV2List(t, body, &proposals)
+	executed := 0
+	for _, p := range proposals {
+		if p.Status == "executed" {
+			executed++
+		}
+	}
+	if len(proposals) == 0 || executed == 0 {
+		t.Fatalf("proposals = %+v, want executed action", proposals)
+	}
 	status, body = v2Request(t, client, server.URL, http.MethodGet, base+"/events", nil)
-	if status != http.StatusOK || !bytes.Contains(body, []byte("AidRequested")) {
+	if status != http.StatusOK || !bytes.Contains(body, []byte("DailySettled")) {
 		t.Fatalf("events status = %d, body = %s", status, body)
 	}
 }
@@ -204,6 +215,15 @@ func TestV2ReadOnlyAPIs(t *testing.T) {
 	if state.World.HeadSeq != 1 || state.EntityCount != 17 || state.CharacterCount != 5 {
 		t.Fatalf("unexpected state: %+v", state)
 	}
+	if state.Environment.Season != "spring" || state.Environment.Weather == "" {
+		t.Fatalf("state missing environment: %+v", state.Environment)
+	}
+	if len(state.Cities) != 3 {
+		t.Fatalf("state cities = %d, want 3", len(state.Cities))
+	}
+	if len(state.ActiveActions) != 0 {
+		t.Fatalf("active actions at tick 0 = %+v", state.ActiveActions)
+	}
 
 	checks := []struct {
 		path string
@@ -211,7 +231,7 @@ func TestV2ReadOnlyAPIs(t *testing.T) {
 	}{
 		{base + "/entities?kind=character", 5},
 		{base + "/relations", 7},
-		{base + "/rules", 7},
+		{base + "/rules", 18},
 		{base + "/characters", 5},
 		{base + "/characters/char_han_jin/goals", 1},
 		{base + "/characters/char_han_jin/memory", 1},

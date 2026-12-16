@@ -2,6 +2,8 @@ package v2
 
 // AshKingdomSeed 返回可重复创建的「灰烬王国」示例世界。
 // 所有 ID 都是固定值，方便测试断言与事件时间线对照。
+//
+// V2.1：世界差异全部放在配置里（规则 Config / 种子数据），引擎只实现通用机制。
 func AshKingdomSeed() SeedData {
 	seed := SeedData{
 		World: World{ID: "ash-kingdom", Name: "灰烬王国", Seed: "20261214", Status: "active"},
@@ -44,17 +46,113 @@ func AshKingdomSeed() SeedData {
 			{EntityID: "city_wasteland_fort", ResourceKey: "water", Amount: 120, Unit: "桶"},
 			{EntityID: "city_wasteland_fort", ResourceKey: "charcoal", Amount: 15, Unit: "车"},
 			{EntityID: "fac_caravan_league", ResourceKey: "horse", Amount: 30, Unit: "匹"},
+			{EntityID: "fac_caravan_league", ResourceKey: "grain", Amount: 40, Unit: "石"},
+			{EntityID: "fac_royal_court", ResourceKey: "grain", Amount: 60, Unit: "石"},
+			{EntityID: "fac_ash_church", ResourceKey: "grain", Amount: 50, Unit: "石"},
 			{EntityID: "fac_northern_warlords", ResourceKey: "horse", Amount: 60, Unit: "匹"},
 			{EntityID: "fac_northern_warlords", ResourceKey: "grain", Amount: 90, Unit: "石"},
 		},
 		Rules: []Rule{
-			{ID: "rule_daily_consumption", Opcode: "DAILY_CONSUMPTION", Priority: 100, Enabled: true, Config: map[string]any{"grainBp": 2500, "waterBp": 2000}},
-			{ID: "rule_drought", Opcode: "DROUGHT_EFFECT", Priority: 90, Enabled: true, Config: map[string]any{"entityId": "city_ash_capital", "grainPerDay": 10}},
-			{ID: "rule_low_stock", Opcode: "LOW_STOCK_ALERT", Priority: 70, Enabled: true, Config: map[string]any{"resourceKey": "grain", "threshold": 100}},
-			{ID: "rule_request_aid", Opcode: "ALLOW_REQUEST_AID", Priority: 60, Enabled: true, Config: map[string]any{"surplusRatioBp": 12000, "amount": 120}},
-			{ID: "rule_open_granary", Opcode: "ALLOW_OPEN_GRANARY", Priority: 50, Enabled: true, Config: map[string]any{"amount": 80, "requiresAuthor": true}},
-			{ID: "rule_trade", Opcode: "ALLOW_TRADE", Priority: 40, Enabled: true, Config: map[string]any{"amount": 40}},
-			{ID: "rule_action_limit", Opcode: "ACTION_LIMIT", Priority: 30, Enabled: true, Config: map[string]any{"maxActionsPerTick": 1}},
+			{ID: "rule_daily_consumption", Opcode: "DAILY_CONSUMPTION", Priority: 100, Enabled: true, Config: map[string]any{
+				"grainPerPersonMilli": 20, "waterPerPersonMilli": 30, "winterCharcoalPerPersonMilli": 6,
+			}},
+			{ID: "rule_resource_production", Opcode: "RESOURCE_PRODUCTION", Priority: 95, Enabled: true, Config: map[string]any{
+				"entities": map[string]any{
+					"city_ash_capital":      map[string]any{"grain": 28, "water": 42, "charcoal": 5, "horse": 0},
+					"city_gray_port":        map[string]any{"grain": 30, "water": 26, "charcoal": 2, "horse": 0},
+					"city_wasteland_fort":   map[string]any{"grain": 8, "water": 9, "charcoal": 1, "horse": 1},
+					"fac_caravan_league":    map[string]any{"horse": 1},
+					"fac_northern_warlords": map[string]any{"grain": 1, "horse": 1},
+				},
+				"seasonFactors": map[string]any{
+					"grain":    map[string]any{"spring": 0.9, "summer": 1.0, "autumn": 1.35, "winter": 0.6},
+					"water":    map[string]any{"spring": 1.1, "summer": 0.95, "autumn": 0.9, "winter": 0.75},
+					"charcoal": map[string]any{"spring": 1.0, "summer": 1.0, "autumn": 1.1, "winter": 1.3},
+					"horse":    map[string]any{"spring": 1.0, "summer": 1.0, "autumn": 1.0, "winter": 1.0},
+				},
+				"capacity":   map[string]any{"grain": 1500, "water": 1000, "charcoal": 200, "horse": 150},
+				"spoilageBp": map[string]any{"grain": 25, "water": 5},
+			}},
+			{ID: "rule_drought", Opcode: "DROUGHT_EFFECT", Priority: 90, Enabled: true, Config: map[string]any{
+				"seasonLength": 90, "yearLength": 360, "startSeason": "spring",
+				"startDroughtBp": 6500, "droughtDriftBp": 110, "droughtRecoveryBp": 35, "droughtMeanBp": 4500,
+				"droughtAlertStepBp": 1200, "droughtBeganBp": 6000, "droughtEndedBp": 3000,
+				"baseRainfallBp": 10000, "rainDroughtSensitivityBp": 7000,
+				"grainSensitivityBp": 8000, "waterSensitivityBp": 4500,
+				"seasonRainBp": map[string]any{"spring": 11000, "summer": 9000, "autumn": 8500, "winter": 6500},
+			}},
+			{ID: "rule_population_dynamics", Opcode: "POPULATION_DYNAMICS", Priority: 85, Enabled: true, Config: map[string]any{
+				"birthBp": 2, "deathBp": 1, "famineDeathBp": 700, "thirstDeathBp": 900,
+				"migrationBp": 80, "migrationCrisisLevel": 3, "populationEventMinDelta": 10,
+			}},
+			{ID: "rule_crisis_lifecycle", Opcode: "CRISIS_LIFECYCLE", Priority: 80, Enabled: true, Config: map[string]any{
+				"shortageDays": 2, "severeDays": 2, "famineDays": 2, "resolveDays": 3,
+				"disorderStabilityBp": 3000, "declinePopBp": 6000, "abandonPopPercent": 10,
+				"milestoneDays": 10, "productivityLossPerLevelBp": 800, "stabilityLossPerLevelBp": 700,
+				"winterCharcoalStabilityBp": 100, "recoveryStabilityGainBp": 150, "abandonDays": 15,
+			}},
+			{ID: "rule_low_stock", Opcode: "LOW_STOCK_ALERT", Priority: 70, Enabled: true, Config: map[string]any{
+				"resourceKey": "grain", "threshold": 100, "waterThreshold": 40, "milestoneDays": 10,
+			}},
+			{ID: "rule_request_aid", Opcode: "ALLOW_REQUEST_AID", Priority: 60, Enabled: true, Config: map[string]any{
+				"surplusRatioBp": 12000, "amount": 120, "requiredFact": "gray_port_surplus",
+				"targets": []string{"city_gray_port"}, "cooldownTicks": 4, "blockedRelationKinds": []string{"敌对"},
+				"minCrisisLevel": 1, "factionAmount": 40,
+			}},
+			{ID: "rule_open_granary", Opcode: "ALLOW_OPEN_GRANARY", Priority: 50, Enabled: true, Config: map[string]any{
+				"amount": 80, "requiresAuthor": true, "sourceId": "city_gray_port", "destinationId": "city_ash_capital",
+				"relationCost": 6, "stabilityCostBp": 250,
+			}},
+			{ID: "rule_trade", Opcode: "ALLOW_TRADE", Priority: 45, Enabled: true, Config: map[string]any{
+				"amount": 40, "traderId": "fac_caravan_league", "requiredFact": "north_needs_horses",
+				"targetId": "fac_northern_warlords", "giveResource": "horse", "giveAmount": 10,
+				"takeResource": "grain", "takeAmount": 30, "cooldownTicks": 4, "minTraderStock": 15, "minRelation": -20,
+			}},
+			{ID: "rule_investigate", Opcode: "ALLOW_INVESTIGATE", Priority: 44, Enabled: true, Config: map[string]any{
+				"requiredFact": "granary_gap", "durationTicks": 3, "hiddenGrain": 60, "resultFact": "granary_audited",
+			}},
+			{ID: "rule_rationing", Opcode: "ALLOW_RATIONING", Priority: 43, Enabled: true, Config: map[string]any{
+				"roles": []string{"城主", "粮官", "祭司"}, "durationTicks": 5, "reductionBp": 1500,
+				"stabilityCostBp": 250, "minCrisisLevel": 1, "cooldownTicks": 2,
+			}},
+			{ID: "rule_organize_production", Opcode: "ALLOW_ORGANIZE_PRODUCTION", Priority: 42, Enabled: true, Config: map[string]any{
+				"roles": []string{"城主", "粮官", "祭司"}, "durationTicks": 4, "boostBp": 2000,
+				"charcoalCost": 3, "minCrisisLevel": 1, "cooldownTicks": 2,
+			}},
+			{ID: "rule_appease", Opcode: "ALLOW_APPEASE", Priority: 41, Enabled: true, Config: map[string]any{
+				"roles": []string{"祭司"}, "durationTicks": 3, "stabilityGainBp": 600,
+				"minCrisisLevel": 1, "cooldownTicks": 5,
+			}},
+			{ID: "rule_faction_policy", Opcode: "FACTION_POLICY", Priority: 35, Enabled: true, Config: map[string]any{
+				"factions": map[string]any{
+					"fac_royal_court":       map[string]any{"aidRatioBp": 2500, "reserve": 20, "cooldownTicks": 2, "minCrisisLevel": 2, "resource": "grain"},
+					"fac_ash_church":        map[string]any{"aidRatioBp": 3000, "reserve": 15, "cooldownTicks": 3, "minCrisisLevel": 2, "resource": "grain"},
+					"fac_caravan_league":    map[string]any{"trader": true},
+					"fac_northern_warlords": map[string]any{"aidRatioBp": 1500, "reserve": 25, "cooldownTicks": 4, "minCrisisLevel": 2, "resource": "grain"},
+				},
+			}},
+			{ID: "rule_relation_dynamics", Opcode: "RELATION_DYNAMICS", Priority: 34, Enabled: true, Config: map[string]any{
+				"aidSuccess": 8, "aidRejected": -4, "tradeSuccess": 5, "tradeRejected": -3,
+				"factionAid": 10, "granaryResentment": -6, "minStrength": -100, "maxStrength": 100, "newRelationDefault": 20,
+			}},
+			{ID: "rule_action_limit", Opcode: "ACTION_LIMIT", Priority: 30, Enabled: true, Config: map[string]any{
+				"maxActionsPerTick": 4, "perActorPerTick": 1, "failurePenaltyTicks": 12,
+				"failurePenaltyUtility": 120, "minUtility": 15,
+			}},
+			{ID: "rule_model_policy", Opcode: "MODEL_POLICY", Priority: 31, Enabled: true, Config: map[string]any{
+				"maxCallsPerDay": 1, "cooldownTicks": 15, "timeoutMs": 8000,
+				"crisisTriggerLevel": 2, "droughtTriggerBp": 6000, "criticalDays": 7, "nearDeadlineTicks": 10,
+				"maxConsecutiveFailures": 2,
+			}},
+			{ID: "rule_goal_rules", Opcode: "GOAL_RULES", Priority: 20, Enabled: true, Config: map[string]any{
+				"goals": map[string]any{
+					"goal_han_survive":   map[string]any{"kinds": []string{"RequestAid", "Rationing", "OrganizeProduction"}, "progressBp": 3400},
+					"goal_su_audit":      map[string]any{"kinds": []string{"Investigate"}, "progressBp": 10000},
+					"goal_luo_trade":     map[string]any{"kinds": []string{"Trade"}, "progressBp": 5000},
+					"goal_tuoba_grain":   map[string]any{"kinds": []string{"RequestAid"}, "progressBp": 5000},
+					"goal_zhu_influence": map[string]any{"kinds": []string{"Rationing", "OrganizeProduction", "Appease"}, "progressBp": 5000},
+				},
+			}},
 		},
 		Profiles: []CharacterProfile{
 			{EntityID: "char_han_jin", Persona: "守城者，务实而多疑", Role: "城主", Visibility: "city_ash_capital,city_gray_port"},
@@ -64,11 +162,11 @@ func AshKingdomSeed() SeedData {
 			{EntityID: "char_zhu_shuang", Persona: "善于借势的祭司", Role: "祭司", Visibility: "fac_ash_church,city_ash_capital"},
 		},
 		Goals: []Goal{
-			{ID: "goal_han_survive", OwnerID: "char_han_jin", TargetID: "city_ash_capital", Description: "让烬城撑过旱季", Priority: 90, DeadlineTick: 15, Status: "active"},
-			{ID: "goal_su_audit", OwnerID: "char_su_he", Description: "查明粮仓亏空", Priority: 70, Status: "active"},
-			{ID: "goal_luo_trade", OwnerID: "char_luo_sha", Description: "完成灰港—烬城交易获利", Priority: 60, Status: "active"},
-			{ID: "goal_tuoba_grain", OwnerID: "char_tuoba", Description: "为北境争取粮草", Priority: 80, Status: "active"},
-			{ID: "goal_zhu_influence", OwnerID: "char_zhu_shuang", Description: "维持教会对赈济的影响力", Priority: 50, Status: "active"},
+			{ID: "goal_han_survive", OwnerID: "char_han_jin", TargetID: "city_ash_capital", Description: "让烬城撑过旱季", Priority: 90, DeadlineTick: 120, Status: "active"},
+			{ID: "goal_su_audit", OwnerID: "char_su_he", TargetID: "city_ash_capital", Description: "查明粮仓亏空", Priority: 75, DeadlineTick: 60, Status: "active"},
+			{ID: "goal_luo_trade", OwnerID: "char_luo_sha", TargetID: "fac_northern_warlords", Description: "完成灰烬王国的粮食贸易", Priority: 60, DeadlineTick: 120, Status: "active"},
+			{ID: "goal_tuoba_grain", OwnerID: "char_tuoba", TargetID: "city_wasteland_fort", Description: "为北境争取粮草", Priority: 80, DeadlineTick: 90, Status: "active"},
+			{ID: "goal_zhu_influence", OwnerID: "char_zhu_shuang", TargetID: "city_ash_capital", Description: "维持教会对赈济的影响力", Priority: 50, DeadlineTick: 120, Status: "active"},
 		},
 		Memories: []Memory{
 			{ID: "mem_han_port", OwnerID: "char_han_jin", AtTick: 0, Summary: "探子回报：灰港仍有余粮", SalienceBP: 80},

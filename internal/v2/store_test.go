@@ -37,11 +37,11 @@ func TestCreateWorldFromAshKingdomSeed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("state: %v", err)
 	}
-	if state.EntityCount != 17 || state.RelationCount != 7 || state.RuleCount != 7 || state.CharacterCount != 5 {
+	if state.EntityCount != 17 || state.RelationCount != 7 || state.RuleCount != 18 || state.CharacterCount != 5 {
 		t.Fatalf("unexpected counts: %+v", state)
 	}
-	if len(state.Stocks) != 12 {
-		t.Fatalf("stocks = %d, want 12", len(state.Stocks))
+	if len(state.Stocks) != 15 {
+		t.Fatalf("stocks = %d, want 15", len(state.Stocks))
 	}
 	found := false
 	for _, stock := range state.Stocks {
@@ -52,6 +52,21 @@ func TestCreateWorldFromAshKingdomSeed(t *testing.T) {
 	if !found {
 		t.Fatalf("ash capital grain 600 not found: %+v", state.Stocks)
 	}
+	// V2.1 初始化：环境、城市状态、指标都必须已经就绪
+	if state.Environment.Season != "spring" || state.Environment.DroughtBP <= 0 {
+		t.Fatalf("environment not initialized: %+v", state.Environment)
+	}
+	if len(state.Cities) != 3 {
+		t.Fatalf("cities = %d, want 3", len(state.Cities))
+	}
+	for _, city := range state.Cities {
+		if city.Population <= 0 || city.Status != "active" || city.CrisisLevel != 0 {
+			t.Fatalf("city not initialized: %+v", city)
+		}
+		if len(city.Forecast) == 0 {
+			t.Fatalf("city forecast missing: %+v", city)
+		}
+	}
 
 	events, err := store.Events(ctx, "ash-kingdom", 0, 50)
 	if err != nil || len(events) != 1 {
@@ -59,6 +74,9 @@ func TestCreateWorldFromAshKingdomSeed(t *testing.T) {
 	}
 	if events[0].Seq != 1 || events[0].Kind != "WorldCreated" {
 		t.Fatalf("unexpected event: %+v", events[0])
+	}
+	if events[0].Payload["dynamicsVersion"] == nil {
+		t.Fatalf("WorldCreated payload missing dynamicsVersion: %+v", events[0].Payload)
 	}
 
 	chars, err := store.ListCharacters(ctx, "ash-kingdom")
