@@ -34,6 +34,8 @@ func AshKingdomSeed() SeedData {
 			{ID: "rel_church_court", SrcID: "fac_ash_church", DstID: "fac_royal_court", Kind: "紧张", Strength: -60},
 			{ID: "rel_capital_port", SrcID: "city_ash_capital", DstID: "city_gray_port", Kind: "商路", Strength: 40},
 			{ID: "rel_north_capital", SrcID: "fac_northern_warlords", DstID: "city_ash_capital", Kind: "敌对", Strength: -70},
+			{ID: "rel_league_capital", SrcID: "fac_caravan_league", DstID: "city_ash_capital", Kind: "商路", Strength: 45},
+			{ID: "rel_league_north", SrcID: "fac_caravan_league", DstID: "fac_northern_warlords", Kind: "中立", Strength: 10},
 		},
 		Stocks: []Stock{
 			{EntityID: "city_ash_capital", ResourceKey: "grain", Amount: 600, Unit: "石"},
@@ -153,11 +155,85 @@ func AshKingdomSeed() SeedData {
 					"goal_zhu_influence": map[string]any{"kinds": []string{"Rationing", "OrganizeProduction", "Appease"}, "progressBp": 5000},
 				},
 			}},
+			// V2.2：世界差异全部在配置中，引擎只实现通用机制。
+			{ID: "rule_character_traits", Opcode: "CHARACTER_TRAITS", Priority: 19, Enabled: true, Config: map[string]any{
+				"defaults": map[string]any{
+					"riskBp": 3500, "selfInterestBp": 5000, "ambitionBp": 4500, "cooperationBp": 5500,
+					"principleBp": 6000, "governanceBp": 5000, "commerceBp": 5000, "socialBp": 5000, "executionBp": 5500,
+				},
+				"byRole": map[string]any{
+					"城主":   map[string]any{"riskBp": 2500, "principleBp": 7200, "governanceBp": 8200, "selfInterestBp": 3800},
+					"粮官":   map[string]any{"riskBp": 1800, "principleBp": 7800, "governanceBp": 8600, "executionBp": 7600},
+					"商队首领": map[string]any{"riskBp": 7200, "commerceBp": 9200, "selfInterestBp": 7600, "cooperationBp": 4200},
+					"北境使者": map[string]any{"riskBp": 6800, "ambitionBp": 7400, "cooperationBp": 4000, "principleBp": 4500},
+					"祭司":   map[string]any{"selfInterestBp": 3200, "socialBp": 8600, "principleBp": 7400, "ambitionBp": 6800},
+				},
+			}},
+			{ID: "rule_needs_model", Opcode: "NEEDS_MODEL", Priority: 18, Enabled: true, Config: map[string]any{
+				"criticalDays": 3, "severeDays": 10, "crisisSurvivalLevel": 4,
+				"lowStabilityBp": 4000, "stressPerFailure": 40, "idlePurposeBp": 7500,
+			}},
+			{ID: "rule_decision_policy", Opcode: "DECISION_POLICY", Priority: 17, Enabled: true, Config: map[string]any{
+				"needWeightBp": 60, "goalBonus": 18, "abilityWeightBp": 25, "riskWeightBp": 20,
+				"altruismWeightBp": 20, "wealthWeightBp": 15, "principleWeightBp": 12, "cooperationWeightBp": 15,
+			}},
+			{ID: "rule_trade_dynamics", Opcode: "TRADE_DYNAMICS", Priority: 16, Enabled: true, Config: map[string]any{
+				"reserveBp": 2000, "minAmount": 1, "maxAmount": 30, "cooldownTicks": 4,
+				"priceToleranceBp": 1500, "allowCityTrade": 0,
+				"scoutCooldownTicks": 10, "scoutValidTicks": 90, "confidenceBp": 8000, "scoutShortageStock": 10,
+				"basePrices": map[string]any{
+					"grain":    map[string]any{"price": 10000},
+					"water":    map[string]any{"price": 8000},
+					"charcoal": map[string]any{"price": 12000},
+					"horse":    map[string]any{"price": 8000},
+				},
+			}},
+			{ID: "rule_gather_info", Opcode: "ALLOW_GATHER_INFO", Priority: 15, Enabled: true, Config: map[string]any{
+				"durationTicks": 3, "cooldownTicks": 8, "charcoalCost": 1, "validTicks": 90, "confidenceBp": 8200,
+			}},
+			{ID: "rule_share_info", Opcode: "ALLOW_SHARE_INFO", Priority: 14, Enabled: true, Config: map[string]any{
+				"cooldownTicks": 5, "trustGain": 8, "confidenceBp": 6000, "validTicks": 60,
+			}},
+			{ID: "rule_offer_help", Opcode: "ALLOW_OFFER_HELP", Priority: 13, Enabled: true, Config: map[string]any{
+				"cooldownTicks": 7, "reserveDays": 10, "minAmount": 5, "maxAmount": 40,
+				"minStressBp": 5000, "trustGain": 10, "refusalTrustCost": 3,
+				"stressReliefBp": 1200, "effectTicks": 10,
+			}},
+			{ID: "rule_goal_generation", Opcode: "GOAL_GENERATION", Priority: 12, Enabled: true, Config: map[string]any{
+				"cooldownTicks": 14,
+				"templates": map[string]any{
+					"build_reserve": map[string]any{
+						"kind": "build_reserve", "enabled": true, "priority": 70, "deadlineTicks": 80,
+						"reserveDays": 10, "description": "为所在城市建立安全储备", "reason": "库存可支撑天数偏低",
+						"completion": map[string]any{"stock": map[string]any{"entityId": "", "resource": "grain", "atLeast": 0}},
+					},
+					"find_trade": map[string]any{
+						"kind": "find_trade", "enabled": true, "priority": 60, "deadlineTicks": 70,
+						"description": "完成一次互利贸易", "reason": "财富与储备需求尚未满足",
+						"completion": map[string]any{"metric": map[string]any{"field": "trades", "atLeast": 0}},
+					},
+					"gather_market_info": map[string]any{
+						"kind": "gather_market_info", "enabled": true, "priority": 65, "deadlineTicks": 40,
+						"description": "重新核实一条过时市场信息", "reason": "原有市场知识失效",
+						"completion": map[string]any{"fact": ""},
+					},
+					"repair_trust": map[string]any{
+						"kind": "repair_trust", "enabled": true, "priority": 55, "deadlineTicks": 90,
+						"description": "修复一段重要人际信任", "reason": "人物关系信任偏低",
+						"completion": map[string]any{"relation": map[string]any{"srcId": "", "dstId": "", "kind": "信任", "atLeast": 40}},
+					},
+					"build_reputation": map[string]any{
+						"kind": "build_reputation", "enabled": true, "priority": 45, "deadlineTicks": 100,
+						"description": "通过实际行动提高个人声望", "reason": "影响力与声望需求持续存在",
+						"completion": map[string]any{"reputation": 0},
+					},
+				},
+			}},
 		},
 		Profiles: []CharacterProfile{
 			{EntityID: "char_han_jin", Persona: "守城者，务实而多疑", Role: "城主", Visibility: "city_ash_capital,city_gray_port"},
 			{EntityID: "char_su_he", Persona: "谨慎的账房官员", Role: "粮官", Visibility: "city_ash_capital"},
-			{EntityID: "char_luo_sha", Persona: "精于计算的商人", Role: "商队首领", Visibility: "city_gray_port,fac_caravan_league"},
+			{EntityID: "char_luo_sha", Persona: "精于计算的商人", Role: "商队首领", Visibility: "city_gray_port,fac_caravan_league,fac_northern_warlords"},
 			{EntityID: "char_tuoba", Persona: "强硬但讲究体面", Role: "北境使者", Visibility: "fac_northern_warlords,city_wasteland_fort"},
 			{EntityID: "char_zhu_shuang", Persona: "善于借势的祭司", Role: "祭司", Visibility: "fac_ash_church,city_ash_capital"},
 		},
@@ -179,6 +255,9 @@ func AshKingdomSeed() SeedData {
 			{ID: "know_han_canary", OwnerID: "char_han_jin", FactKey: "canary_secret", Claim: "CANARY-ONLY-HAN", Class: "Observed", ConfidenceBP: 10000, SourceMemoryID: "mem_han_port", KnownTick: 0},
 			{ID: "know_su_gap", OwnerID: "char_su_he", FactKey: "granary_gap", Claim: "粮仓账面缺口 80 石", Class: "Observed", ConfidenceBP: 9500, SourceMemoryID: "mem_su_gap", KnownTick: 0},
 			{ID: "know_luo_horse", OwnerID: "char_luo_sha", FactKey: "north_needs_horses", Claim: "北境缺马，可用马换粮", Class: "Hypothesis", ConfidenceBP: 6000, SourceMemoryID: "mem_luo_horse", KnownTick: 0},
+			{ID: "know_luo_north_grain", OwnerID: "char_luo_sha", FactKey: "market_fac_northern_warlords_grain_shortage", Claim: "北境势力粮食储备偏低，愿意提供可交换物资", Class: "Hypothesis", ConfidenceBP: 6500, SourceMemoryID: "mem_luo_horse", KnownTick: 0},
+			{ID: "know_luo_north_horse", OwnerID: "char_luo_sha", FactKey: "market_fac_northern_warlords_horse_surplus", Claim: "北境势力马匹有余，可作为交换来源", Class: "Hypothesis", ConfidenceBP: 6200, SourceMemoryID: "mem_luo_horse", KnownTick: 0},
+			{ID: "know_han_gray_surplus", OwnerID: "char_han_jin", FactKey: "market_city_gray_port_grain_surplus", Claim: "灰港粮食储备高于安全线", Class: "Hypothesis", ConfidenceBP: 7000, SourceMemoryID: "mem_han_port", KnownTick: 0},
 			{ID: "know_zhu_altar", OwnerID: "char_zhu_shuang", FactKey: "altar_mobilize", Claim: "祭坛可在三日内动员民众", Class: "Observed", ConfidenceBP: 8000, SourceMemoryID: "mem_zhu_altar", KnownTick: 0},
 		},
 	}

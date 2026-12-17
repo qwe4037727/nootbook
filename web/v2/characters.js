@@ -152,6 +152,8 @@
         <div><small>最近模型决策</small>${state?.modelLastTick ? `第 ${state.modelLastTick} 日` : "未调用"}</div>
       </div>
       <p class="persona">性格　${esc(profile.persona)}</p>
+      ${traitPanel(state)}
+      ${needPanel(state)}
       ${active.length ? `<h3>进行中的长行动</h3>${list(active, a => `<div class="action-row">
         <small>第 ${a.startedTick} → ${a.dueTick} 日　·　${esc(TW.actions[a.kind] || a.kind)}</small>
         <div>目标 ${a.targetId ? TW.jump(a.targetId) : "未记录"}　进度 ${a.progressBp}%</div>
@@ -161,16 +163,59 @@
         <p>${esc(g.description)}</p>
         <progress max="10000" value="${g.progressBp}"></progress>
         <small>${esc(TW.statusName[g.status] || g.status)} · 进度 ${TW.pct(g.progressBp, 0)}${g.priority ? ` · 优先级 ${g.priority}` : ""}${g.deadlineTick ? ` · 期限第 ${g.deadlineTick} 日` : ""}${g.targetId ? ` · 目标 ${TW.nameOf(g.targetId)}` : ""}</small>
+        ${g.reason || g.createdTick ? `<small>来源　${g.createdTick ? `第 ${g.createdTick} 日产生` : "初始目标"}${g.reason ? ` · ${esc(g.reason)}` : ""}</small>` : ""}
       </div>`) || "暂无记录"}
       <h3>最近行动与结果</h3>${actionProcess(S.person)}
       <h3>关系变化来源</h3>${relationChanges(S.person)}
       <h3>社会关系</h3>${TW.ties(S.person)}
+      ${TW.decisionsPanel(S.person)}
+      ${TW.socialPanel(S.person)}
       <div id="private">读取人物视角…</div>
       <small class="source-note">肖像为示意。知识真实性（已观察事实 / 推测性知识 / 已撤销）与可见范围按后端人物视角数据展示。</small>
       </aside>`;
   };
 
   function entityTitle(p) { return p.attrs?.title || "未记录身份"; }
+
+  // V2.2：人物属性（人格/能力，万分比）与需求（由真实状态每日计算）。
+  TW.traitLabels = {
+    riskBp: "冒险", selfInterestBp: "自利", ambitionBp: "抱负", cooperationBp: "协作",
+    principleBp: "原则", governanceBp: "治理", commerceBp: "商略", socialBp: "社交", executionBp: "执行力"
+  };
+  TW.needLabels = {
+    survival: "生存", security: "安全", wealth: "财富", social: "社交", reputation: "声望",
+    influence: "权势", duty: "职责", purpose: "意义", stress: "压力"
+  };
+
+  function traitPanel(state) {
+    const traits = state?.traits;
+    if (!traits) return "";
+    const bars = Object.entries(TW.traitLabels).map(([key, label]) => {
+      const v = traits[key] ?? 0;
+      return `<div class="trait-row"><small>${label}</small><progress max="10000" value="${v}"></progress><small>${TW.pct(v, 0)}</small></div>`;
+    }).join("");
+    return `<h3>人物属性（影响决策评分）</h3><div class="trait-panel">${bars}</div>`;
+  }
+
+  function needPanel(state) {
+    const n = state?.needs;
+    if (!n) return "";
+    const bars = Object.entries(TW.needLabels).map(([key, label]) => {
+      // 后端人物状态的需求字段带 Bp 后缀（万分比），与决策记录中简写键名需同时兼容。
+      const v = n[key + "Bp"] ?? n[key] ?? 0;
+      const cls = key === "stress" && v >= 5000 ? "warn" : "";
+      return `<div class="trait-row"><small class="${cls}">${label}</small><progress max="10000" value="${v}"></progress><small>${TW.pct(v, 0)}</small></div>`;
+    }).join("");
+    return `<h3>当前需求（由真实处境每日计算，非随机增减）</h3><div class="trait-panel">${bars}</div>`;
+  }
+
+  TW.decisionsPanel = function decisionsPanel(id) {
+    return `<div id="decisions">读取决策记录…</div>`;
+  };
+
+  TW.socialPanel = function socialPanel(id) {
+    return `<div id="social">读取人物互动…</div>`;
+  };
 
   TW.perspective = async function perspective() {
     const panel = $("#private");
@@ -183,20 +228,52 @@
         S.knowledgeCache[id] = knowledge;
       }
       if (S.person !== id) return;
-      const [memory, view] = await Promise.all([
+      const tickNow = S.data?.world?.tickNo || 0;
+      const [memory, view, decisions, social] = await Promise.all([
         api(`characters/${encodeURIComponent(id)}/memory`),
-        api(`characters/${encodeURIComponent(id)}/view`)
+        api(`characters/${encodeURIComponent(id)}/view`),
+        api(`characters/${encodeURIComponent(id)}/decisions`),
+        api(`social?limit=100`)
       ]);
-      if (S.person !== id || !$("#private")) return;
+      if (S.person !== id) return;
+      const mySocial = (social || []).filter(x => x.srcId === id || x.dstId === id).slice(0, 8);
+      const writeDecisions = () => {
+        const target = $("#decisions");
+        if (!target) return;
+        target.innerHTML = `<h3>决策记录（可审查依据）</h3>${list((decisions || []).slice(0, 8), rec => `<div class="action-row">
+          <small>第 ${rec.tickNo} 日　·　${rec.waited ? "按兵不动" : esc(TW.actions[rec.chosen] || rec.chosen)}</small>
+          <div><b>原因</b> ${esc(rec.reason || "未记录")}</div>
+          ${list(rec.candidates || [], c => `<small>${esc(TW.actions[c.kind] || c.kind)} · 评分 ${c.score}${c.reason ? ` · ${esc(c.reason)}` : ""}</small>`)}
+          <div><small>当时需求　${Object.entries(rec.needs || {}).slice(0, 5).map(([k, v]) => `${TW.needLabels[k] || k} ${TW.pct(v, 0)}`).join("　") || "未记录"}</small></div>
+          <div><small>决策结果　${esc(rec.result?.accepted ? "已执行" : rec.result?.accepted === false ? "被拒绝" : "待定")}${rec.result?.reason ? ` · ${esc(rec.result.reason)}` : ""}</small></div>
+        </div>`) || "暂无决策记录（该人物尚未进入决策流程）"}`;
+      };
+      const writeSocial = () => {
+        const target = $("#social");
+        if (!target) return;
+        target.innerHTML = `<h3>人物互动（真实社交记录）</h3>${list(mySocial, si => `<div class="action-row">
+          <small>第 ${si.tickNo} 日　·　${esc(TW.actions[si.kind] || si.kind)}</small>
+          <div>${si.srcId === id ? "发起" : "收到"}：${TW.jump(si.srcId)} → ${TW.jump(si.dstId)}　<b class="${si.outcome === "拒绝" || si.outcome === "冷淡回应" || si.outcome === "拒绝援助" ? "warn" : "live"}">${esc(si.outcome || "—")}</b></div>
+          <div><small>动机　${esc(si.motive || "未记录")}</small></div>
+        </div>`) || "暂无人物互动记录"}`;
+      };
+      writeDecisions();
+      writeSocial();
       panel.innerHTML = `<h3>人物视角（模型/决策可见信息）</h3>
         ${view.activeAction ? `<div class="action-row"><small>当前长行动</small><div>${esc(TW.actions[view.activeAction.kind] || view.activeAction.kind)} · ${view.activeAction.progressBp}% · 截止第 ${view.activeAction.dueTick} 日</div></div>` : ""}
         ${view.city ? `<div class="action-row"><small>所在城市可见切片</small><div>${esc(view.city.name)} · ${esc(view.city.crisisName || "正常")} · 人口 ${TW.num(view.city.population)} · 粮 ${TW.num(view.city.forecast?.grain?.current ?? "—")}（${esc(view.city.forecast?.grain?.risk || "—")}）</div></div>` : ""}
         <h3>重要记忆</h3>${list([...(memory || [])].sort((a, b) => b.salienceBp - a.salienceBp).slice(0, 8), m =>
         `<p>第 ${m.atTick} 日　${esc(m.summary)} ${m.sourceSeq ? `<button class="link" data-event="${m.sourceSeq}">追溯 ↗</button>` : ""}</p>`) || "暂无记录"}
-        <h3>已知事实与推测</h3>${list(knowledge || [], k => `<div class="fact ${k.class === "Hypothesis" ? "hypothesis" : ""} ${k.revokedTick ? "revoked" : ""}">
-          <small>${esc(TW.knowledgeClass[k.class] || k.class)}${k.revokedTick ? ` · 第 ${k.revokedTick} 日已撤销` : ""} · 置信度 ${k.confidenceBp} · 第 ${k.knownTick} 日获知</small>
-          <p>${esc(k.claim)} <code>${esc(k.factKey)}</code></p></div>`) || "暂无记录"}
+        <h3>已知事实与推测</h3>${list(knowledge || [], k => {
+          const expired = k.expiresTick > 0 && k.expiresTick <= tickNow;
+          const expiring = !expired && k.expiresTick > 0 ? ` · 第 ${k.expiresTick} 日前有效` : "";
+          return `<div class="fact ${k.class === "Hypothesis" ? "hypothesis" : ""} ${k.revokedTick || expired ? "revoked" : ""}">
+          <small>${esc(TW.knowledgeClass[k.class] || k.class)}${k.revokedTick ? ` · 第 ${k.revokedTick} 日已撤销` : expired ? ` · 第 ${k.expiresTick} 日已过期` : expiring} · 置信度 ${k.confidenceBp} · 第 ${k.knownTick} 日获知</small>
+          <p>${esc(k.claim)} <code>${esc(k.factKey)}</code></p></div>`;
+        }) || "暂无记录"}
         <h3>可见行动</h3><p>${list(view.allowedActions || [], k => esc(TW.actions[k] || k) + "　") || "暂无记录"}</p>`;
+      writeDecisions();
+      writeSocial();
     } catch (err) {
       if ($("#private")) panel.textContent = err.message;
     }

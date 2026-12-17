@@ -71,18 +71,23 @@
     ActionCancelled: "行动中止",
     ActionRejected: "行动受阻",
     GoalUpdated: "目标更新",
+    GoalCreated: "新目标产生",
     RelationChanged: "关系变化",
+    SocialInteractionOccurred: "人物互动",
+    MarketScouted: "市场侦察",
     AgentDegraded: "决策降级"
   };
   TW.actions = {
     OpenGranary: "开仓", RequestAid: "求援", Investigate: "调查", Trade: "交易",
-    Rationing: "节粮", OrganizeProduction: "组织生产", Appease: "安抚民心", FactionAid: "赈济"
+    Rationing: "节粮", OrganizeProduction: "组织生产", Appease: "安抚民心", FactionAid: "赈济",
+    GatherMarketInfo: "打探行情", ShareInformation: "分享消息", OfferHelp: "主动援助", FactionTrade: "势力贸易"
   };
   TW.reasons = {
     RULE_REJECTED: "规则或资源条件不满足",
     KNOWLEDGE_DENIED: "缺少所需知识",
     PERMISSION_DENIED: "权限不足",
     RELATION_REFUSED: "关系条件不满足",
+    PRICE_REFUSED: "价格不在可接受范围",
     ACTION_LIMIT: "超过行动上限"
   };
   TW.knowledgeClass = {

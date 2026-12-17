@@ -28,6 +28,8 @@ type ActorView struct {
 	ActorID        string           `json:"actorId"`
 	Role           string           `json:"role"`
 	Persona        string           `json:"persona"`
+	Traits         CharacterTraits  `json:"traits,omitempty"`
+	Needs          map[string]int64 `json:"needs,omitempty"`
 	LocationID     string           `json:"locationId,omitempty"`
 	City           *CityView        `json:"city,omitempty"`
 	ActiveAction   *CharacterAction `json:"activeAction,omitempty"`
@@ -82,6 +84,15 @@ func (e *Engine) buildActorView(state *SimState, actorID string, tick int64) Act
 		ActorID: actorID, Role: profile.Role, Persona: profile.Persona, LocationID: location,
 		City:  actorCityView(state, location),
 		Goals: []Goal{}, Facts: []FactView{}, Memories: []Memory{}, AllowedActions: []string{},
+		Needs: map[string]int64{},
+	}
+	if cs, ok := state.Characters[actorID]; ok && cs != nil {
+		view.Traits = cs.Traits
+		view.Needs = map[string]int64{
+			"survival": cs.Needs.SurvivalBP, "security": cs.Needs.SecurityBP, "wealth": cs.Needs.WealthBP,
+			"social": cs.Needs.SocialBP, "reputation": cs.Needs.ReputationBP, "influence": cs.Needs.InfluenceBP,
+			"duty": cs.Needs.DutyBP, "purpose": cs.Needs.PurposeBP, "stress": cs.Needs.StressBP,
+		}
 	}
 	if cs, ok := state.Characters[actorID]; ok && cs != nil && cs.CurrentActionID != "" {
 		if act, ok := state.Actions[cs.CurrentActionID]; ok && act != nil {
@@ -108,7 +119,7 @@ func (e *Engine) buildActorView(state *SimState, actorID string, tick int64) Act
 		return knowledge[i].ID < knowledge[j].ID
 	})
 	for _, k := range knowledge {
-		if k.KnownTick > tick || (k.RevokedTick != 0 && k.RevokedTick <= tick) {
+		if k.KnownTick > tick || (k.RevokedTick != 0 && k.RevokedTick <= tick) || (k.ExpiresTick > 0 && k.ExpiresTick <= tick) {
 			continue
 		}
 		view.Facts = append(view.Facts, FactView{FactKey: k.FactKey, Claim: k.Claim, Class: k.Class, KnownTick: k.KnownTick})
@@ -135,7 +146,7 @@ func (e *Engine) buildActorView(state *SimState, actorID string, tick int64) Act
 	}
 
 	view.AllowedActions = []string{}
-	for _, opcode := range []string{"ALLOW_INVESTIGATE", "ALLOW_REQUEST_AID", "ALLOW_TRADE", "ALLOW_OPEN_GRANARY", "ALLOW_RATIONING", "ALLOW_ORGANIZE_PRODUCTION", "ALLOW_APPEASE"} {
+	for _, opcode := range []string{"ALLOW_INVESTIGATE", "ALLOW_REQUEST_AID", "ALLOW_TRADE", "ALLOW_OPEN_GRANARY", "ALLOW_RATIONING", "ALLOW_ORGANIZE_PRODUCTION", "ALLOW_APPEASE", "ALLOW_GATHER_INFO", "ALLOW_SHARE_INFO", "ALLOW_OFFER_HELP"} {
 		rule, ok := state.Rules[opcode]
 		if !ok || !rule.Enabled {
 			continue
@@ -166,6 +177,12 @@ func (e *Engine) buildActorView(state *SimState, actorID string, tick int64) Act
 			if len(roles) == 0 || containsString(roles, profile.Role) {
 				view.AllowedActions = append(view.AllowedActions, "Appease")
 			}
+		case "ALLOW_GATHER_INFO":
+			view.AllowedActions = append(view.AllowedActions, "GatherMarketInfo")
+		case "ALLOW_SHARE_INFO":
+			view.AllowedActions = append(view.AllowedActions, "ShareInformation")
+		case "ALLOW_OFFER_HELP":
+			view.AllowedActions = append(view.AllowedActions, "OfferHelp")
 		}
 	}
 	if profile.Role != "城主" {

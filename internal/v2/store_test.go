@@ -37,7 +37,7 @@ func TestCreateWorldFromAshKingdomSeed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("state: %v", err)
 	}
-	if state.EntityCount != 17 || state.RelationCount != 7 || state.RuleCount != 18 || state.CharacterCount != 5 {
+	if state.EntityCount != 17 || state.RelationCount != 9 || state.RuleCount != 26 || state.CharacterCount != 5 {
 		t.Fatalf("unexpected counts: %+v", state)
 	}
 	if len(state.Stocks) != 15 {
@@ -84,7 +84,7 @@ func TestCreateWorldFromAshKingdomSeed(t *testing.T) {
 		t.Fatalf("characters = %d, err = %v", len(chars), err)
 	}
 	knowledge, err := store.Knowledge(ctx, "ash-kingdom", "char_han_jin")
-	if err != nil || len(knowledge) != 2 {
+	if err != nil || len(knowledge) != 3 {
 		t.Fatalf("han knowledge = %d, err = %v", len(knowledge), err)
 	}
 	other, err := store.Knowledge(ctx, "ash-kingdom", "char_su_he")

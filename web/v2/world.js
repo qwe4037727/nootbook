@@ -105,7 +105,7 @@
       </div>
       ${S.tickChanged ? `<div class="time-sweep" aria-hidden="true"></div>` : ""}
       <div class="title">
-        <label>✦　THE WORLD　 /　V2.1</label>
+        <label>✦　THE WORLD　 /　V2.2</label>
         <h1>${esc(S.data.world.name)}</h1>
         <p>${esc(TW.ofKind("nation")[0]?.attrs?.description || "")}</p>
         <div class="env-strip">

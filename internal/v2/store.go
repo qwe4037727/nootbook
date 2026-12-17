@@ -28,6 +28,9 @@ var demoSchema string
 //go:embed migrations/002_dynamics.sql
 var dynamicsSchema string
 
+//go:embed migrations/003_v22.sql
+var v22Schema string
+
 // Store 是 V2 Demo 的独立 SQLite 存储。它不接触旧项目的 agent.db 或 projects.db。
 type Store struct {
 	db  *sql.DB
@@ -87,6 +90,57 @@ func Open(dir string, logger *slog.Logger) (*Store, error) {
 	if _, err := db.Exec(`INSERT OR IGNORE INTO schema_migration(version, applied_ms) VALUES (3, ?)`, time.Now().UnixMilli()); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("v2: record migration v3: %w", err)
+	}
+	// V2.2：人物属性、动态目标、决策依据、社会互动与事件因果均为增量升级。
+	if _, err := db.Exec(v22Schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("v2: migrate schema v22: %w", err)
+	}
+	type columnMigration struct {
+		table, column, alter string
+	}
+	v22Columns := []columnMigration{
+		{"character_state", "traits_json", `ALTER TABLE character_state ADD COLUMN traits_json TEXT NOT NULL DEFAULT '{}'`},
+		{"character_state", "needs_json", `ALTER TABLE character_state ADD COLUMN needs_json TEXT NOT NULL DEFAULT '{}'`},
+		{"character_state", "last_goal_tick", `ALTER TABLE character_state ADD COLUMN last_goal_tick INTEGER NOT NULL DEFAULT 0`},
+		{"character_state", "last_failure_tick", `ALTER TABLE character_state ADD COLUMN last_failure_tick INTEGER NOT NULL DEFAULT 0`},
+		{"character_goal", "kind", `ALTER TABLE character_goal ADD COLUMN kind TEXT NOT NULL DEFAULT ''`},
+		{"character_goal", "created_tick", `ALTER TABLE character_goal ADD COLUMN created_tick INTEGER NOT NULL DEFAULT 0`},
+		{"character_goal", "updated_tick", `ALTER TABLE character_goal ADD COLUMN updated_tick INTEGER NOT NULL DEFAULT 0`},
+		{"character_goal", "reason", `ALTER TABLE character_goal ADD COLUMN reason TEXT NOT NULL DEFAULT ''`},
+		{"character_goal", "source_seq", `ALTER TABLE character_goal ADD COLUMN source_seq INTEGER NOT NULL DEFAULT 0`},
+		{"character_goal", "completion_json", `ALTER TABLE character_goal ADD COLUMN completion_json TEXT NOT NULL DEFAULT '{}'`},
+		{"character_goal", "failure_json", `ALTER TABLE character_goal ADD COLUMN failure_json TEXT NOT NULL DEFAULT '{}'`},
+		{"character_action", "decision_id", `ALTER TABLE character_action ADD COLUMN decision_id TEXT NOT NULL DEFAULT ''`},
+		{"character_knowledge", "last_checked_tick", `ALTER TABLE character_knowledge ADD COLUMN last_checked_tick INTEGER NOT NULL DEFAULT 0`},
+		{"character_knowledge", "expires_tick", `ALTER TABLE character_knowledge ADD COLUMN expires_tick INTEGER NOT NULL DEFAULT 0`},
+		{"world_event", "event_level", `ALTER TABLE world_event ADD COLUMN event_level TEXT NOT NULL DEFAULT 'normal'`},
+		{"world_event", "participants_json", `ALTER TABLE world_event ADD COLUMN participants_json TEXT NOT NULL DEFAULT '[]'`},
+		{"world_event", "location_id", `ALTER TABLE world_event ADD COLUMN location_id TEXT NOT NULL DEFAULT ''`},
+		{"world_event", "related_json", `ALTER TABLE world_event ADD COLUMN related_json TEXT NOT NULL DEFAULT '[]'`},
+		{"world_event", "trigger", `ALTER TABLE world_event ADD COLUMN trigger TEXT NOT NULL DEFAULT ''`},
+		{"world_event", "cause_seqs_json", `ALTER TABLE world_event ADD COLUMN cause_seqs_json TEXT NOT NULL DEFAULT '[]'`},
+		{"world_event", "goal_id", `ALTER TABLE world_event ADD COLUMN goal_id TEXT NOT NULL DEFAULT ''`},
+		{"world_event", "state_before_json", `ALTER TABLE world_event ADD COLUMN state_before_json TEXT NOT NULL DEFAULT '{}'`},
+		{"world_event", "state_after_json", `ALTER TABLE world_event ADD COLUMN state_after_json TEXT NOT NULL DEFAULT '{}'`},
+		{"world_event", "impact_json", `ALTER TABLE world_event ADD COLUMN impact_json TEXT NOT NULL DEFAULT '{}'`},
+		{"world_metrics", "imported_json", `ALTER TABLE world_metrics ADD COLUMN imported_json TEXT NOT NULL DEFAULT '{}'`},
+		{"world_metrics", "exported_json", `ALTER TABLE world_metrics ADD COLUMN exported_json TEXT NOT NULL DEFAULT '{}'`},
+		{"world_metrics", "special_json", `ALTER TABLE world_metrics ADD COLUMN special_json TEXT NOT NULL DEFAULT '{}'`},
+		{"relation", "updated_tick", `ALTER TABLE relation ADD COLUMN updated_tick INTEGER NOT NULL DEFAULT 0`},
+		{"relation", "source_seq", `ALTER TABLE relation ADD COLUMN source_seq INTEGER NOT NULL DEFAULT 0`},
+		{"relation", "reason", `ALTER TABLE relation ADD COLUMN reason TEXT NOT NULL DEFAULT ''`},
+		{"faction_state", "policy_json", `ALTER TABLE faction_state ADD COLUMN policy_json TEXT NOT NULL DEFAULT '{}'`},
+	}
+	for _, col := range v22Columns {
+		if err := ensureColumn(db, col.table, col.column, col.alter); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("v2: ensure %s.%s: %w", col.table, col.column, err)
+		}
+	}
+	if _, err := db.Exec(`INSERT OR IGNORE INTO schema_migration(version, applied_ms) VALUES (4, ?)`, time.Now().UnixMilli()); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("v2: record migration v4: %w", err)
 	}
 	store := &Store{db: db, log: logger}
 	if err := store.ensureDynamics(context.Background()); err != nil {
@@ -262,8 +316,10 @@ func (s *Store) CreateWorld(ctx context.Context, seed SeedData) error {
 			}
 		}
 		for _, goal := range seed.Goals {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO character_goal(id,world_id,owner_id,target_id,description,priority,progress_bp,deadline_tick,status) VALUES(?,?,?,?,?,?,?,?,?)`,
-				goal.ID, w.ID, goal.OwnerID, goal.TargetID, goal.Description, goal.Priority, goal.ProgressBP, goal.DeadlineTick, goal.Status); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO character_goal(id,world_id,owner_id,target_id,description,priority,progress_bp,deadline_tick,status,
+				kind,created_tick,updated_tick,reason,source_seq,completion_json,failure_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				goal.ID, w.ID, goal.OwnerID, goal.TargetID, goal.Description, goal.Priority, goal.ProgressBP, goal.DeadlineTick, goal.Status,
+				goal.Kind, goal.CreatedTick, goal.UpdatedTick, goal.Reason, goal.SourceSeq, goal.CompletionJSON, goal.FailureJSON); err != nil {
 				return err
 			}
 		}
@@ -274,8 +330,8 @@ func (s *Store) CreateWorld(ctx context.Context, seed SeedData) error {
 			}
 		}
 		for _, know := range seed.Knowledge {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO character_knowledge(id,world_id,owner_id,fact_key,claim,class,confidence_bp,source_memory_id,known_tick,revoked_tick) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-				know.ID, w.ID, know.OwnerID, know.FactKey, know.Claim, know.Class, know.ConfidenceBP, know.SourceMemoryID, know.KnownTick, know.RevokedTick); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO character_knowledge(id,world_id,owner_id,fact_key,claim,class,confidence_bp,source_memory_id,known_tick,revoked_tick,last_checked_tick,expires_tick) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+				know.ID, w.ID, know.OwnerID, know.FactKey, know.Claim, know.Class, know.ConfidenceBP, know.SourceMemoryID, know.KnownTick, know.RevokedTick, know.LastCheckedTick, know.ExpiresTick); err != nil {
 				return err
 			}
 		}
@@ -628,10 +684,11 @@ func (s *Store) State(ctx context.Context, id string) (StateView, error) {
 }
 
 func (s *Store) loadMetricsView(ctx context.Context, worldID string) (WorldMetrics, error) {
-	m := WorldMetrics{WorldID: worldID, Produced: map[string]int64{}, Consumed: map[string]int64{}, Spoiled: map[string]int64{}, Unmet: map[string]int64{}, Prices: map[string]int64{}}
-	var produced, consumed, spoiled, unmet, prices string
-	err := s.db.QueryRowContext(ctx, `SELECT produced_json,consumed_json,spoiled_json,unmet_json,prices_json,trades,migrations,actions_total,actions_succeeded,actions_failed,relation_changes,crises_started,crises_resolved,effective_events,updated_tick FROM world_metrics WHERE world_id = ?`, worldID).
-		Scan(&produced, &consumed, &spoiled, &unmet, &prices, &m.Trades, &m.Migrations, &m.ActionsTotal, &m.ActionsSucceeded, &m.ActionsFailed,
+	m := WorldMetrics{WorldID: worldID, Produced: map[string]int64{}, Consumed: map[string]int64{}, Spoiled: map[string]int64{},
+		Imported: map[string]int64{}, Exported: map[string]int64{}, Special: map[string]int64{}, Unmet: map[string]int64{}, Prices: map[string]int64{}}
+	var produced, consumed, spoiled, imported, exported, special, unmet, prices string
+	err := s.db.QueryRowContext(ctx, `SELECT produced_json,consumed_json,spoiled_json,imported_json,exported_json,special_json,unmet_json,prices_json,trades,migrations,actions_total,actions_succeeded,actions_failed,relation_changes,crises_started,crises_resolved,effective_events,updated_tick FROM world_metrics WHERE world_id = ?`, worldID).
+		Scan(&produced, &consumed, &spoiled, &imported, &exported, &special, &unmet, &prices, &m.Trades, &m.Migrations, &m.ActionsTotal, &m.ActionsSucceeded, &m.ActionsFailed,
 			&m.RelationChanges, &m.CrisesStarted, &m.CrisesResolved, &m.EffectiveEvents, &m.UpdatedTick)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, nil
@@ -642,6 +699,9 @@ func (s *Store) loadMetricsView(ctx context.Context, worldID string) (WorldMetri
 	_ = json.Unmarshal([]byte(produced), &m.Produced)
 	_ = json.Unmarshal([]byte(consumed), &m.Consumed)
 	_ = json.Unmarshal([]byte(spoiled), &m.Spoiled)
+	_ = json.Unmarshal([]byte(imported), &m.Imported)
+	_ = json.Unmarshal([]byte(exported), &m.Exported)
+	_ = json.Unmarshal([]byte(special), &m.Special)
 	_ = json.Unmarshal([]byte(unmet), &m.Unmet)
 	_ = json.Unmarshal([]byte(prices), &m.Prices)
 	if m.Produced == nil {
@@ -652,6 +712,15 @@ func (s *Store) loadMetricsView(ctx context.Context, worldID string) (WorldMetri
 	}
 	if m.Spoiled == nil {
 		m.Spoiled = map[string]int64{}
+	}
+	if m.Imported == nil {
+		m.Imported = map[string]int64{}
+	}
+	if m.Exported == nil {
+		m.Exported = map[string]int64{}
+	}
+	if m.Special == nil {
+		m.Special = map[string]int64{}
 	}
 	if m.Unmet == nil {
 		m.Unmet = map[string]int64{}
@@ -689,7 +758,7 @@ func (s *Store) ListEntities(ctx context.Context, worldID, kind string) ([]Entit
 }
 
 func (s *Store) ListRelations(ctx context.Context, worldID string) ([]Relation, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,world_id,src_id,dst_id,kind,strength,note FROM relation WHERE world_id = ? ORDER BY id`, worldID)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,world_id,src_id,dst_id,kind,strength,note,updated_tick,source_seq,reason FROM relation WHERE world_id = ? ORDER BY id`, worldID)
 	if err != nil {
 		return nil, err
 	}
@@ -697,7 +766,7 @@ func (s *Store) ListRelations(ctx context.Context, worldID string) ([]Relation, 
 	out := []Relation{}
 	for rows.Next() {
 		var rel Relation
-		if err := rows.Scan(&rel.ID, &rel.WorldID, &rel.SrcID, &rel.DstID, &rel.Kind, &rel.Strength, &rel.Note); err != nil {
+		if err := rows.Scan(&rel.ID, &rel.WorldID, &rel.SrcID, &rel.DstID, &rel.Kind, &rel.Strength, &rel.Note, &rel.UpdatedTick, &rel.SourceSeq, &rel.Reason); err != nil {
 			return nil, err
 		}
 		out = append(out, rel)
@@ -768,7 +837,8 @@ func strategyLabel(raw string) string {
 func (s *Store) ListCharacters(ctx context.Context, worldID string) ([]CharacterView, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT e.id,e.world_id,e.kind,e.name,e.location_id,e.status,e.attrs_json,p.persona,p.role,p.visibility,
 		cs.status, cs.location_id, cs.cooldown_until, cs.last_action_tick, cs.last_action_kind, cs.last_failure_reason,
-		cs.consecutive_failures, cs.current_action_id, cs.strategy_json, cs.model_last_tick, cs.updated_tick, cs.last_action_tick
+		cs.consecutive_failures, cs.current_action_id, cs.strategy_json, cs.model_last_tick, cs.updated_tick, cs.last_action_tick,
+		cs.last_goal_tick, cs.last_failure_tick, cs.traits_json, cs.needs_json
 		FROM entity e JOIN character_profile p ON p.world_id = e.world_id AND p.entity_id = e.id
 		LEFT JOIN character_state cs ON cs.world_id = e.world_id AND cs.entity_id = e.id
 		WHERE e.world_id = ? ORDER BY e.id`, worldID)
@@ -779,13 +849,14 @@ func (s *Store) ListCharacters(ctx context.Context, worldID string) ([]Character
 	for rows.Next() {
 		var item CharacterView
 		var attrs string
-		var csStatus, csLocation, csLastKind, csLastFailure, csActionID, csStrategy sql.NullString
-		var csCooldown, csLastTick, csFailures, csModelLast, csUpdated, csLastTick2 sql.NullInt64
+		var csStatus, csLocation, csLastKind, csLastFailure, csActionID, csStrategy, csTraits, csNeeds sql.NullString
+		var csCooldown, csLastTick, csFailures, csModelLast, csUpdated, csLastTick2, csLastGoal, csLastFailureTick sql.NullInt64
 		if err := rows.Scan(&item.Entity.ID, &item.Entity.WorldID, &item.Entity.Kind, &item.Entity.Name,
 			&item.Entity.LocationID, &item.Entity.Status, &attrs,
 			&item.Profile.Persona, &item.Profile.Role, &item.Profile.Visibility,
 			&csStatus, &csLocation, &csCooldown, &csLastTick, &csLastKind, &csLastFailure,
-			&csFailures, &csActionID, &csStrategy, &csModelLast, &csUpdated, &csLastTick2); err != nil {
+			&csFailures, &csActionID, &csStrategy, &csModelLast, &csUpdated, &csLastTick2,
+			&csLastGoal, &csLastFailureTick, &csTraits, &csNeeds); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -798,8 +869,12 @@ func (s *Store) ListCharacters(ctx context.Context, worldID string) ([]Character
 				LastFailureReason: csLastFailure.String, ConsecutiveFailures: csFailures.Int64,
 				CurrentActionID: csActionID.String, StrategyJSON: csStrategy.String, ModelLastTick: csModelLast.Int64,
 				UpdatedTick: csUpdated.Int64,
+				LastGoalTick: csLastGoal.Int64, LastFailureTick: csLastFailureTick.Int64,
+				TraitsJSON: csTraits.String, NeedsJSON: csNeeds.String,
 			}
 			state.Strategy = strategyLabel(state.StrategyJSON)
+			state.Traits = normalizeTraits(decodeObject(state.TraitsJSON))
+			state.Needs = normalizeNeeds(decodeObject(state.NeedsJSON))
 			item.State = state
 		}
 		out = append(out, item)
@@ -821,7 +896,8 @@ func (s *Store) ListCharacters(ctx context.Context, worldID string) ([]Character
 }
 
 func (s *Store) Goals(ctx context.Context, worldID, ownerID string) ([]Goal, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,world_id,owner_id,target_id,description,priority,progress_bp,deadline_tick,status
+	rows, err := s.db.QueryContext(ctx, `SELECT id,world_id,owner_id,target_id,description,priority,progress_bp,deadline_tick,status,
+		kind,created_tick,updated_tick,reason,source_seq,completion_json,failure_json
 		FROM character_goal WHERE world_id = ? AND owner_id = ? ORDER BY priority DESC, id`, worldID, ownerID)
 	if err != nil {
 		return nil, err
@@ -830,9 +906,12 @@ func (s *Store) Goals(ctx context.Context, worldID, ownerID string) ([]Goal, err
 	out := []Goal{}
 	for rows.Next() {
 		var g Goal
-		if err := rows.Scan(&g.ID, &g.WorldID, &g.OwnerID, &g.TargetID, &g.Description, &g.Priority, &g.ProgressBP, &g.DeadlineTick, &g.Status); err != nil {
+		if err := rows.Scan(&g.ID, &g.WorldID, &g.OwnerID, &g.TargetID, &g.Description, &g.Priority, &g.ProgressBP, &g.DeadlineTick, &g.Status,
+			&g.Kind, &g.CreatedTick, &g.UpdatedTick, &g.Reason, &g.SourceSeq, &g.CompletionJSON, &g.FailureJSON); err != nil {
 			return nil, err
 		}
+		g.CompletionChecks = decodeObject(g.CompletionJSON)
+		g.FailureChecks = decodeObject(g.FailureJSON)
 		out = append(out, g)
 	}
 	return out, rows.Err()
@@ -874,11 +953,75 @@ func (s *Store) Knowledge(ctx context.Context, worldID, ownerID string) ([]Knowl
 	return out, rows.Err()
 }
 
+// DecisionsOf 返回人物的近期可解释决策记录（按日与序倒序）。
+func (s *Store) DecisionsOf(ctx context.Context, worldID, actorID string, limit int) ([]DecisionRecord, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 30
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,actor_id,tick_no,chosen,waited,reason,needs_json,candidates_json,facts_json,goal_ids_json,result_json,cause_seq,created_ms
+		FROM character_decision WHERE world_id = ? AND actor_id = ? ORDER BY tick_no DESC, id DESC LIMIT ?`, worldID, actorID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []DecisionRecord{}
+	for rows.Next() {
+		var rec DecisionRecord
+		var needsJSON, candidatesJSON, factsJSON, goalsJSON, resultJSON string
+		if err := rows.Scan(&rec.ID, &rec.ActorID, &rec.TickNo, &rec.Chosen, &rec.Waited, &rec.Reason,
+			&needsJSON, &candidatesJSON, &factsJSON, &goalsJSON, &resultJSON, &rec.CauseSeq, &rec.CreatedMS); err != nil {
+			return nil, err
+		}
+		rec.WorldID = worldID
+		_ = json.Unmarshal([]byte(needsJSON), &rec.Needs)
+		_ = json.Unmarshal([]byte(candidatesJSON), &rec.Candidates)
+		_ = json.Unmarshal([]byte(factsJSON), &rec.Facts)
+		_ = json.Unmarshal([]byte(goalsJSON), &rec.GoalIDs)
+		_ = json.Unmarshal([]byte(resultJSON), &rec.Result)
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// SocialInteractions 返回世界的人物互动记录（按日倒序）。
+func (s *Store) SocialInteractions(ctx context.Context, worldID string, limit int) ([]SocialInteraction, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,tick_no,src_id,dst_id,kind,motive,outcome,result_json,source_seq
+		FROM social_interaction WHERE world_id = ? ORDER BY tick_no DESC, id DESC LIMIT ?`, worldID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []SocialInteraction{}
+	for rows.Next() {
+		var si SocialInteraction
+		var resultJSON string
+		if err := rows.Scan(&si.ID, &si.TickNo, &si.SrcID, &si.DstID, &si.Kind, &si.Motive, &si.Outcome, &resultJSON, &si.SourceSeq); err != nil {
+			return nil, err
+		}
+		si.WorldID = worldID
+		si.Result = decodeObject(resultJSON)
+		out = append(out, si)
+	}
+	return out, rows.Err()
+}
+
 func scanEvent(row interface{ Scan(...any) error }) (Event, error) {
 	var e Event
-	var payload string
-	err := row.Scan(&e.Seq, &e.WorldID, &e.TickNo, &e.Minute, &e.ActorID, &e.Kind, &e.Summary, &e.Class, &e.CauseSeq, &payload, &e.CreatedMS)
+	var payload, participants, related, causeSeqs, stateBefore, stateAfter, impact string
+	err := row.Scan(&e.Seq, &e.WorldID, &e.TickNo, &e.Minute, &e.ActorID, &e.Kind, &e.Summary, &e.Class,
+		&e.CauseSeq, &payload, &e.CreatedMS,
+		&e.Level, &participants, &e.LocationID, &related, &e.Trigger, &causeSeqs, &e.GoalID,
+		&stateBefore, &stateAfter, &impact)
 	e.Payload = decodeObject(payload)
+	e.Participants = decodeStringSlice(participants)
+	e.Related = decodeStringSlice(related)
+	e.CauseSeqs = decodeInt64Slice(causeSeqs)
+	e.StateBefore = decodeObject(stateBefore)
+	e.StateAfter = decodeObject(stateAfter)
+	e.Impact = decodeObject(impact)
 	return e, err
 }
 
@@ -886,7 +1029,8 @@ func (s *Store) Events(ctx context.Context, worldID string, afterSeq int64, limi
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT seq,world_id,tick_no,minute,actor_id,kind,summary,class,cause_seq,payload_json,created_ms
+	rows, err := s.db.QueryContext(ctx, `SELECT seq,world_id,tick_no,minute,actor_id,kind,summary,class,cause_seq,payload_json,created_ms,
+		event_level,participants_json,location_id,related_json,trigger,cause_seqs_json,goal_id,state_before_json,state_after_json,impact_json
 		FROM world_event WHERE world_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`, worldID, afterSeq, limit)
 	if err != nil {
 		return nil, err

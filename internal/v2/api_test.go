@@ -230,12 +230,12 @@ func TestV2ReadOnlyAPIs(t *testing.T) {
 		want int
 	}{
 		{base + "/entities?kind=character", 5},
-		{base + "/relations", 7},
-		{base + "/rules", 18},
+		{base + "/relations", 9},
+		{base + "/rules", 26},
 		{base + "/characters", 5},
 		{base + "/characters/char_han_jin/goals", 1},
 		{base + "/characters/char_han_jin/memory", 1},
-		{base + "/characters/char_han_jin/knowledge", 2},
+		{base + "/characters/char_han_jin/knowledge", 3},
 		{base + "/events", 1},
 	}
 	for _, check := range checks {

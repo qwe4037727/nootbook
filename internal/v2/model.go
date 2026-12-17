@@ -24,13 +24,16 @@ type Entity struct {
 
 // Relation 是有向实体关系。
 type Relation struct {
-	ID       string `json:"id"`
-	WorldID  string `json:"worldId"`
-	SrcID    string `json:"srcId"`
-	DstID    string `json:"dstId"`
-	Kind     string `json:"kind"`
-	Strength int64  `json:"strength"`
-	Note     string `json:"note,omitempty"`
+	ID          string `json:"id"`
+	WorldID     string `json:"worldId"`
+	SrcID       string `json:"srcId"`
+	DstID       string `json:"dstId"`
+	Kind        string `json:"kind"`
+	Strength    int64  `json:"strength"`
+	Note        string `json:"note,omitempty"`
+	UpdatedTick int64  `json:"updatedTick,omitempty"`
+	SourceSeq   int64  `json:"sourceSeq,omitempty"`
+	Reason      string `json:"reason,omitempty"`
 }
 
 // Stock 是实体持有的一项资源。
@@ -62,15 +65,24 @@ type CharacterProfile struct {
 
 // Goal 是人物目标。
 type Goal struct {
-	ID           string `json:"id"`
-	WorldID      string `json:"worldId"`
-	OwnerID      string `json:"ownerId"`
-	TargetID     string `json:"targetId,omitempty"`
-	Description  string `json:"description"`
-	Priority     int64  `json:"priority"`
-	ProgressBP   int64  `json:"progressBp"`
-	DeadlineTick int64  `json:"deadlineTick,omitempty"`
-	Status       string `json:"status"`
+	ID               string         `json:"id"`
+	WorldID          string         `json:"worldId"`
+	OwnerID          string         `json:"ownerId"`
+	Kind             string         `json:"kind,omitempty"`
+	TargetID         string         `json:"targetId,omitempty"`
+	Description      string         `json:"description"`
+	Priority         int64          `json:"priority"`
+	ProgressBP       int64          `json:"progressBp"`
+	DeadlineTick     int64          `json:"deadlineTick,omitempty"`
+	Status           string         `json:"status"`
+	CreatedTick      int64          `json:"createdTick,omitempty"`
+	UpdatedTick      int64          `json:"updatedTick,omitempty"`
+	Reason           string         `json:"reason,omitempty"`
+	SourceSeq        int64          `json:"sourceSeq,omitempty"`
+	CompletionJSON   string         `json:"completionJson,omitempty"`
+	FailureJSON      string         `json:"failureJson,omitempty"`
+	CompletionChecks map[string]any `json:"-"`
+	FailureChecks    map[string]any `json:"-"`
 }
 
 // Memory 是人物观察到的经历。
@@ -86,31 +98,43 @@ type Memory struct {
 
 // Knowledge 是从记忆形成的可失效主张。
 type Knowledge struct {
-	ID             string `json:"id"`
-	WorldID        string `json:"worldId"`
-	OwnerID        string `json:"ownerId"`
-	FactKey        string `json:"factKey"`
-	Claim          string `json:"claim"`
-	Class          string `json:"class"`
-	ConfidenceBP   int64  `json:"confidenceBp"`
-	SourceMemoryID string `json:"sourceMemoryId,omitempty"`
-	KnownTick      int64  `json:"knownTick"`
-	RevokedTick    int64  `json:"revokedTick,omitempty"`
+	ID              string `json:"id"`
+	WorldID         string `json:"worldId"`
+	OwnerID         string `json:"ownerId"`
+	FactKey         string `json:"factKey"`
+	Claim           string `json:"claim"`
+	Class           string `json:"class"`
+	ConfidenceBP    int64  `json:"confidenceBp"`
+	SourceMemoryID  string `json:"sourceMemoryId,omitempty"`
+	KnownTick       int64  `json:"knownTick"`
+	RevokedTick     int64  `json:"revokedTick,omitempty"`
+	LastCheckedTick int64  `json:"lastCheckedTick,omitempty"`
+	ExpiresTick     int64  `json:"expiresTick,omitempty"`
 }
 
 // Event 是追加式的世界事件。
 type Event struct {
-	Seq       int64          `json:"seq"`
-	WorldID   string         `json:"worldId"`
-	TickNo    int64          `json:"tickNo"`
-	Minute    int64          `json:"minute"`
-	ActorID   string         `json:"actorId,omitempty"`
-	Kind      string         `json:"kind"`
-	Summary   string         `json:"summary"`
-	Class     string         `json:"class"`
-	CauseSeq  int64          `json:"causeSeq,omitempty"`
-	Payload   map[string]any `json:"payload"`
-	CreatedMS int64          `json:"createdAt"`
+	Seq          int64          `json:"seq"`
+	WorldID      string         `json:"worldId"`
+	TickNo       int64          `json:"tickNo"`
+	Minute       int64          `json:"minute"`
+	ActorID      string         `json:"actorId,omitempty"`
+	Kind         string         `json:"kind"`
+	Summary      string         `json:"summary"`
+	Class        string         `json:"class"`
+	Level        string         `json:"level,omitempty"`
+	Participants []string       `json:"participants,omitempty"`
+	LocationID   string         `json:"locationId,omitempty"`
+	Related      []string       `json:"related,omitempty"`
+	Trigger      string         `json:"trigger,omitempty"`
+	CauseSeq     int64          `json:"causeSeq,omitempty"`
+	CauseSeqs    []int64        `json:"causeSeqs,omitempty"`
+	GoalID       string         `json:"goalId,omitempty"`
+	StateBefore  map[string]any `json:"stateBefore,omitempty"`
+	StateAfter   map[string]any `json:"stateAfter,omitempty"`
+	Impact       map[string]any `json:"impact,omitempty"`
+	Payload      map[string]any `json:"payload"`
+	CreatedMS    int64          `json:"createdAt"`
 }
 
 // Proposal 是一次行动候选。
@@ -259,20 +283,26 @@ type CityView struct {
 
 // CharacterState 是人物参与模拟的持久状态。
 type CharacterState struct {
-	WorldID             string `json:"worldId"`
-	EntityID            string `json:"entityId"`
-	Status              string `json:"status"`
-	LocationID          string `json:"locationId"`
-	CooldownUntil       int64  `json:"cooldownUntil"`
-	LastActionTick      int64  `json:"lastActionTick"`
-	LastActionKind      string `json:"lastActionKind,omitempty"`
-	LastFailureReason   string `json:"lastFailureReason,omitempty"`
-	ConsecutiveFailures int64  `json:"consecutiveFailures"`
-	CurrentActionID     string `json:"currentActionId,omitempty"`
-	StrategyJSON        string `json:"strategyJson"`
-	Strategy            string `json:"strategy,omitempty"`
-	ModelLastTick       int64  `json:"modelLastTick,omitempty"`
-	UpdatedTick         int64  `json:"updatedTick"`
+	WorldID             string          `json:"worldId"`
+	EntityID            string          `json:"entityId"`
+	Status              string          `json:"status"`
+	LocationID          string          `json:"locationId"`
+	CooldownUntil       int64           `json:"cooldownUntil"`
+	LastActionTick      int64           `json:"lastActionTick"`
+	LastActionKind      string          `json:"lastActionKind,omitempty"`
+	LastFailureReason   string          `json:"lastFailureReason,omitempty"`
+	LastFailureTick     int64           `json:"lastFailureTick,omitempty"`
+	ConsecutiveFailures int64           `json:"consecutiveFailures"`
+	CurrentActionID     string          `json:"currentActionId,omitempty"`
+	StrategyJSON        string          `json:"strategyJson"`
+	Strategy            string          `json:"strategy,omitempty"`
+	ModelLastTick       int64           `json:"modelLastTick,omitempty"`
+	LastGoalTick        int64           `json:"lastGoalTick,omitempty"`
+	TraitsJSON          string          `json:"traitsJson,omitempty"`
+	NeedsJSON           string          `json:"needsJson,omitempty"`
+	Traits              CharacterTraits `json:"traits,omitempty"`
+	Needs               CharacterNeeds  `json:"needs,omitempty"`
+	UpdatedTick         int64           `json:"updatedTick"`
 }
 
 // CharacterAction 是人物行动实例（含长时行动的进度）。
@@ -291,6 +321,7 @@ type CharacterAction struct {
 	ResultJSON    string `json:"resultJson"`
 	Reason        string `json:"reason,omitempty"`
 	SourceSeq     int64  `json:"sourceSeq,omitempty"`
+	DecisionID    string `json:"decisionId,omitempty"`
 }
 
 // FactionState 是势力策略与行动冷却状态。
@@ -301,6 +332,7 @@ type FactionState struct {
 	LastActionTick int64  `json:"lastActionTick"`
 	StrategyJSON   string `json:"strategyJson"`
 	Strategy       string `json:"strategy,omitempty"`
+	PolicyJSON     string `json:"policyJson,omitempty"`
 	UpdatedTick    int64  `json:"updatedTick"`
 }
 
@@ -310,6 +342,9 @@ type WorldMetrics struct {
 	Produced         map[string]int64 `json:"produced"`
 	Consumed         map[string]int64 `json:"consumed"`
 	Spoiled          map[string]int64 `json:"spoiled,omitempty"`
+	Imported         map[string]int64 `json:"imported,omitempty"`
+	Exported         map[string]int64 `json:"exported,omitempty"`
+	Special          map[string]int64 `json:"special,omitempty"`
 	Unmet            map[string]int64 `json:"unmet"`
 	Prices           map[string]int64 `json:"prices"`
 	Trades           int64            `json:"trades"`
@@ -322,4 +357,89 @@ type WorldMetrics struct {
 	CrisesResolved   int64            `json:"crisesResolved"`
 	EffectiveEvents  int64            `json:"effectiveEvents"`
 	UpdatedTick      int64            `json:"updatedTick"`
+}
+
+// CharacterTraits 是影响行动评分的全部可计算人格/能力维度，均为 0..10000 万分比。
+// 语义：数值越高越接近右侧描述（如 RiskBP 越高越冒险）。
+type CharacterTraits struct {
+	RiskBP         int64 `json:"riskBp"`
+	SelfInterestBP int64 `json:"selfInterestBp"`
+	AmbitionBP     int64 `json:"ambitionBp"`
+	CooperationBP  int64 `json:"cooperationBp"`
+	PrincipleBP    int64 `json:"principleBp"`
+	GovernanceBP   int64 `json:"governanceBp"`
+	CommerceBP     int64 `json:"commerceBp"`
+	SocialBP       int64 `json:"socialBp"`
+	ExecutionBP    int64 `json:"executionBp"`
+}
+
+// CharacterNeeds 是由真实世界状态计算出的需求满足度与动态状态。
+// 所有 BP 字段为 0..10000；Wealth 是个人信用/私囊折价，不是库存资源，不参与城市/势力 resource_stock 守恒。
+type CharacterNeeds struct {
+	SurvivalBP   int64 `json:"survivalBp"`
+	SecurityBP   int64 `json:"securityBp"`
+	WealthBP     int64 `json:"wealthBp"`
+	SocialBP     int64 `json:"socialBp"`
+	ReputationBP int64 `json:"reputationBp"`
+	InfluenceBP  int64 `json:"influenceBp"`
+	DutyBP       int64 `json:"dutyBp"`
+	PurposeBP    int64 `json:"purposeBp"`
+	StressBP     int64 `json:"stressBp"`
+	Wealth       int64 `json:"wealth"`
+	Reputation   int64 `json:"reputation"`
+	RecentGain   int64 `json:"recentGain"`
+	UpdatedTick  int64 `json:"updatedTick"`
+}
+
+// DecisionRecord 是可审查的决策依据，不含内部思维过程。
+type DecisionRecord struct {
+	ID         string              `json:"id"`
+	WorldID    string              `json:"worldId"`
+	ActorID    string              `json:"actorId"`
+	TickNo     int64               `json:"tickNo"`
+	Chosen     string              `json:"chosen"`
+	Waited     bool                `json:"waited"`
+	Reason     string              `json:"reason"`
+	Needs      map[string]int64    `json:"needs,omitempty"`
+	Candidates []DecisionCandidate `json:"candidates,omitempty"`
+	Facts      []string            `json:"facts,omitempty"`
+	GoalIDs    []string            `json:"goalIds,omitempty"`
+	Result     map[string]any      `json:"result,omitempty"`
+	CauseSeq   int64               `json:"causeSeq,omitempty"`
+	CreatedMS  int64               `json:"createdAt"`
+}
+
+type DecisionCandidate struct {
+	Kind   string `json:"kind"`
+	Score  int64  `json:"score"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// ActiveEffect 是来源于具体事件的、有开始/结束条件且不会重复套用的持续影响。
+type ActiveEffect struct {
+	ID              string         `json:"id"`
+	WorldID         string         `json:"worldId"`
+	SourceSeq       int64          `json:"sourceSeq"`
+	Kind            string         `json:"kind"`
+	TargetID        string         `json:"targetId"`
+	MagnitudeBP     int64          `json:"magnitudeBp"`
+	StartTick       int64          `json:"startTick"`
+	UntilTick       int64          `json:"untilTick"`
+	LastAppliedTick int64          `json:"lastAppliedTick"`
+	Status          string         `json:"status"`
+	Payload         map[string]any `json:"payload,omitempty"`
+}
+
+// SocialInteraction 记录人物之间一次真实互动的发起者、动机、结果与来源事件。
+type SocialInteraction struct {
+	ID        string         `json:"id"`
+	WorldID   string         `json:"worldId"`
+	TickNo    int64          `json:"tickNo"`
+	SrcID     string         `json:"srcId"`
+	DstID     string         `json:"dstId"`
+	Kind      string         `json:"kind"`
+	Motive    string         `json:"motive"`
+	Outcome   string         `json:"outcome"`
+	Result    map[string]any `json:"result,omitempty"`
+	SourceSeq int64          `json:"sourceSeq"`
 }

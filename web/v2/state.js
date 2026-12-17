@@ -150,8 +150,13 @@
   TW.entry = function entry(e) {
     if (!e) return "";
     const alert = e.kind === "FoodShortageAlert" || e.kind === "CityDeclining" || e.kind === "CivilizationEnded";
+    // V2.2：事件自带参与者与因果链字段，展示层直接呈现，不做推断。
+    const participants = (e.participants || []).filter(p => p && p !== e.actorId);
+    const extra = participants.length ? `　·　参与 ${esc(participants.map(TW.nameOf).join("、"))}` : "";
+    const causes = (e.causeSeqs || []).filter(s => s && s !== e.causeSeq);
+    const causeTag = e.causeSeq ? `　·　起因事件 #${e.causeSeq}` : causes.length ? `　·　起因 ${causes.map(s => "#" + s).join("、")}` : "";
     return `<button class="entry ${alert ? "warn-text" : ""} ${e.class === "Ledger" ? "ledger-entry" : ""}" data-event="${e.seq}">
-      <small>第 ${e.tickNo} 日　·　${esc(TW.kinds[e.kind] || e.kind)}${e.class === "Ledger" ? " · 账本" : ""}</small>${TW.summaryOf(e)}</button>`;
+      <small>第 ${e.tickNo} 日　·　${esc(TW.kinds[e.kind] || e.kind)}${e.class === "Ledger" ? " · 账本" : ""}</small>${TW.summaryOf(e)}<small>${extra}${causeTag}</small></button>`;
   };
   TW.avatar = function avatar(id) {
     const n = ["char_han_jin", "char_su_he", "char_luo_sha", "char_tuoba", "char_zhu_shuang"].indexOf(id);
@@ -191,6 +196,9 @@
     const produced = Object.entries(metrics.produced || {}).map(([k, v]) => `${TW.resourceName(k)} ${TW.num(v)}`).join("、");
     const consumed = Object.entries(metrics.consumed || {}).map(([k, v]) => `${TW.resourceName(k)} ${TW.num(v)}`).join("、");
     if (produced) parts.push(`累计生产：${produced}；实际消费：${consumed || "无"}。`);
+    const imported = Object.entries(metrics.imported || {}).filter(([, v]) => v > 0).map(([k, v]) => `${TW.resourceName(k)} ${TW.num(v)}`).join("、");
+    const exported = Object.entries(metrics.exported || {}).filter(([, v]) => v > 0).map(([k, v]) => `${TW.resourceName(k)} ${TW.num(v)}`).join("、");
+    if (imported || exported) parts.push(`累计贸易：换入 ${imported || "无"}，换出 ${exported || "无"}（共 ${TW.num(metrics.trades)} 次）。`);
     const unmet = Object.entries(metrics.unmet || {}).filter(([, v]) => v > 0).map(([k, v]) => `${TW.resourceName(k)} ${TW.num(v)}`).join("、");
     if (unmet) parts.push(`未满足需求：${unmet}。`);
     if (S.data.world.status === "ended") parts.push("世界已进入终局：所有城市均已废弃，模拟停止结算。");

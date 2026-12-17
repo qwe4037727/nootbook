@@ -29,6 +29,16 @@ type longRunScenario struct {
 	Intervene   []authorIntervention
 	Provider    DecisionProvider
 	ProviderTag string
+	// V2.2：按日切换规则开关（在对应世界日推进完成后生效）。
+	RuleToggles []ruleToggle
+	// V2.2：长跑结束前回调（存档仍打开），用于收集 V2.2 维度统计。
+	PostRun func(ctx context.Context, store *Store, res *longRunResult)
+}
+
+type ruleToggle struct {
+	Tick    int64
+	RuleID  string
+	Enabled bool
 }
 
 type authorIntervention struct {
@@ -360,6 +370,7 @@ func runLongScenario(t *testing.T, sc longRunScenario, exportDB bool, outDir str
 	interventions := append([]authorIntervention(nil), sc.Intervene...)
 	sort.SliceStable(interventions, func(i, j int) bool { return interventions[i].Tick < interventions[j].Tick })
 	nextIntervention := 0
+	nextToggle := 0
 	currentTick := state.World.TickNo
 	ended := false
 	runCounter := 0
@@ -420,6 +431,15 @@ func runLongScenario(t *testing.T, sc longRunScenario, exportDB bool, outDir str
 		currentTick = runRes.ToTick
 		if currentTick > int64(sc.Days) {
 			currentTick = int64(sc.Days)
+		}
+		// V2.2：规则开关（如贸易恢复）在对应世界日推进完成后生效。
+		for nextToggle < len(sc.RuleToggles) && sc.RuleToggles[nextToggle].Tick <= currentTick {
+			tg := sc.RuleToggles[nextToggle]
+			nextToggle++
+			if err := store.SetRuleEnabled(ctx, "ash-kingdom", tg.RuleID, tg.Enabled); err != nil {
+				t.Fatalf("%s: toggle rule %s at tick %d: %v", sc.Name, tg.RuleID, currentTick, err)
+			}
+			res.Interventions = append(res.Interventions, fmt.Sprintf("第 %d 日推进完成后切换规则 %s → %v", currentTick, tg.RuleID, tg.Enabled))
 		}
 		state, err = store.State(ctx, "ash-kingdom")
 		if err != nil {
@@ -513,6 +533,11 @@ func runLongScenario(t *testing.T, sc longRunScenario, exportDB bool, outDir str
 				}
 			}
 		}
+	}
+
+	// V2.2：存档仍打开时收集扩展统计
+	if sc.PostRun != nil {
+		sc.PostRun(ctx, store, &res)
 	}
 
 	if exportDB && outDir != "" {
@@ -615,6 +640,12 @@ func runLongChecks(t *testing.T, sc longRunScenario, store *Store, finalSnap lon
 			consumed := anyInt64(e.Payload["consumed"])
 			if before-consumed != after {
 				ledgerBad = append(ledgerBad, fmt.Sprintf("事件 #%d 组织生产耗材 %s: %d-%d != %d", e.Seq, resKey, before, consumed, after))
+			}
+			nonDailyDelta[resKey] += after - before
+		case "gather_market_info_cost":
+			consumed := anyInt64(e.Payload["consumed"])
+			if before-consumed != after {
+				ledgerBad = append(ledgerBad, fmt.Sprintf("事件 #%d 打探行情耗材 %s: %d-%d != %d", e.Seq, resKey, before, consumed, after))
 			}
 			nonDailyDelta[resKey] += after - before
 		default:

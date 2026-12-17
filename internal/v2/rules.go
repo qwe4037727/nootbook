@@ -75,6 +75,14 @@ func ruleForKind(state *SimState, kind string) (Rule, bool) {
 		opcode = "ALLOW_APPEASE"
 	case "FactionAid":
 		opcode = "FACTION_POLICY"
+	case "GatherMarketInfo":
+		opcode = "ALLOW_GATHER_INFO"
+	case "ShareInformation":
+		opcode = "ALLOW_SHARE_INFO"
+	case "OfferHelp":
+		opcode = "ALLOW_OFFER_HELP"
+	case "FactionTrade":
+		opcode = "ALLOW_TRADE"
 	default:
 		return Rule{}, false
 	}
@@ -243,6 +251,9 @@ func (d *dayRun) validateCandidate(cand candidate) validationResult {
 	case "RequestAid":
 		return d.validateRequestAid(cand, rule)
 	case "Trade":
+		if _, dynamic := cand.Args["traderId"]; dynamic {
+			return d.validateDynamicTrade(cand, rule)
+		}
 		return d.validateTrade(cand, rule)
 	case "OpenGranary":
 		return d.validateOpenGranary(cand, rule)
@@ -256,6 +267,14 @@ func (d *dayRun) validateCandidate(cand candidate) validationResult {
 		return d.validateAppease(cand, rule)
 	case "FactionAid":
 		return d.validateFactionAid(cand, rule)
+	case "GatherMarketInfo":
+		return d.validateGatherMarketInfo(cand, rule)
+	case "ShareInformation":
+		return d.validateShareInformation(cand, rule)
+	case "OfferHelp":
+		return d.validateOfferHelp(cand, rule)
+	case "FactionTrade":
+		return d.validateFactionTrade(cand, rule)
 	}
 	return validationResult{reason: "RULE_REJECTED"}
 }
@@ -358,6 +377,16 @@ func (d *dayRun) validateTrade(cand candidate, rule Rule) validationResult {
 	st.adjust(cand.TargetID, giveResource, giveAmount, unitFor(giveResource))
 	st.adjust(cand.TargetID, takeResource, -takeAmount, unitFor(takeResource))
 	st.adjust(traderID, takeResource, takeAmount, unitFor(takeResource))
+	if st.Metrics.Imported == nil {
+		st.Metrics.Imported = map[string]int64{}
+	}
+	if st.Metrics.Exported == nil {
+		st.Metrics.Exported = map[string]int64{}
+	}
+	st.Metrics.Imported[takeResource] += takeAmount
+	st.Metrics.Exported[giveResource] += giveAmount
+	st.Metrics.Imported[giveResource] += giveAmount
+	st.Metrics.Exported[takeResource] += takeAmount
 	act := d.newCompletedAction(cand.ActorID, "Trade", cand.TargetID, cand.Args, map[string]any{
 		"traderId": traderID, "giveResource": giveResource, "giveAmount": giveAmount,
 		"takeResource": takeResource, "takeAmount": takeAmount,

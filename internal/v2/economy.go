@@ -167,9 +167,11 @@ func cityNeed(st *SimState, cityID, resource string, tick int64) int64 {
 // settleEconomy 执行生产 → 容量上限 → 损耗 → 消费 → 未满足需求 的完整资源结算。
 // 守恒式：期初 + 产量 = 期末 + 溢出 + 损耗 + 实际消费。
 func settleEconomy(st *SimState, tick int64, dailyIdx int) []eventSpec {
-	prodRule, ok := st.Rules["RESOURCE_PRODUCTION"]
-	if !ok || !prodRule.Enabled {
-		return nil
+	prodRule, productionEnabled := st.Rules["RESOURCE_PRODUCTION"]
+	// 规则表包含已禁用的规则：必须显式检查 Enabled，否则关闭生产会连消费一起冻结。
+	if !productionEnabled || !prodRule.Enabled {
+		productionEnabled = false
+		prodRule = Rule{}
 	}
 	out := []eventSpec{}
 	capacity := configMap(prodRule, "capacity")
@@ -196,6 +198,15 @@ func settleEconomy(st *SimState, tick int64, dailyIdx int) []eventSpec {
 	if st.Metrics.Spoiled == nil {
 		st.Metrics.Spoiled = map[string]int64{}
 	}
+	if st.Metrics.Imported == nil {
+		st.Metrics.Imported = map[string]int64{}
+	}
+	if st.Metrics.Exported == nil {
+		st.Metrics.Exported = map[string]int64{}
+	}
+	if st.Metrics.Special == nil {
+		st.Metrics.Special = map[string]int64{}
+	}
 	if st.Metrics.Unmet == nil {
 		st.Metrics.Unmet = map[string]int64{}
 	}
@@ -210,7 +221,7 @@ func settleEconomy(st *SimState, tick int64, dailyIdx int) []eventSpec {
 			}
 		}
 		hasConfig := false
-		if entitiesMap != nil {
+		if productionEnabled && entitiesMap != nil {
 			if em := asMap(entitiesMap[entity.ID]); em != nil {
 				hasConfig = true
 			}
@@ -233,12 +244,15 @@ func settleEconomy(st *SimState, tick int64, dailyIdx int) []eventSpec {
 				capLimit = mapIntValue(capacity, res, 0)
 			}
 			overflow := int64(0)
-			afterProd := before + produced
-			if capLimit > 0 && afterProd > capLimit {
-				overflow = afterProd - capLimit
-				afterProd = capLimit
+			storedProd := produced
+			if capLimit > 0 && before+storedProd > capLimit {
+				overflow = before + storedProd - capLimit
+				if overflow > storedProd {
+					overflow = storedProd
+				}
+				storedProd -= overflow
 			}
-			storedProd := produced - overflow
+			afterProd := before + storedProd
 			spoilBP := int64(0)
 			if spoilage != nil {
 				spoilBP = mapIntValue(spoilage, res, 0)
@@ -261,7 +275,8 @@ func settleEconomy(st *SimState, tick int64, dailyIdx int) []eventSpec {
 					Payload: map[string]any{
 						"entityId": entity.ID, "resourceKey": res, "before": before, "after": after,
 						"produced": storedProd, "consumed": consumed, "spoil": spoiled,
-						"overflow": overflow, "unmet": unmet, "reason": "daily_settlement",
+						"overflow": overflow, "unmet": unmet, "imported": int64(0), "exported": int64(0),
+						"special": int64(0), "reason": "daily_settlement",
 					},
 				})
 			}
@@ -320,6 +335,10 @@ func forecastFor(cs *CityState, current map[string]int64) map[string]ResourceFor
 			risk = "耗尽"
 		case cur == 0 && net > 0:
 			risk = "恢复中"
+		case spec.res == "grain" && cs.UnmetGrain > 0:
+			risk = "耗尽"
+		case spec.res == "water" && cs.UnmetWater > 0:
+			risk = "耗尽"
 		case net < 0:
 			d := *days
 			switch {

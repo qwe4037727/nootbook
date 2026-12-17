@@ -61,6 +61,8 @@ func NewHTTP(store *Store, static fs.FS, logger *slog.Logger) *HTTP {
 	mux.HandleFunc("GET /api/v2/worlds/{w}/characters/{cid}/goals", h.handleCharacterGoals)
 	mux.HandleFunc("GET /api/v2/worlds/{w}/characters/{cid}/memory", h.handleCharacterMemory)
 	mux.HandleFunc("GET /api/v2/worlds/{w}/characters/{cid}/knowledge", h.handleCharacterKnowledge)
+	mux.HandleFunc("GET /api/v2/worlds/{w}/characters/{cid}/decisions", h.handleCharacterDecisions)
+	mux.HandleFunc("GET /api/v2/worlds/{w}/social", h.handleSocial)
 	mux.HandleFunc("GET /api/v2/worlds/{w}/events", h.handleEvents)
 	mux.HandleFunc("GET /v2", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/v2/", http.StatusFound)
@@ -217,6 +219,24 @@ func (h *HTTP) handleCharacterKnowledge(w http.ResponseWriter, r *http.Request) 
 	h.serveCharacterSlice(w, r, "knowledge")
 }
 
+func (h *HTTP) handleCharacterDecisions(w http.ResponseWriter, r *http.Request) {
+	h.serveCharacterSlice(w, r, "decisions")
+}
+
+func (h *HTTP) handleSocial(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("w")
+	if _, ok := h.worldOrError(w, r, id); !ok {
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	items, err := h.store.SocialInteractions(r.Context(), id, limit)
+	if err != nil {
+		h.writeError(w, http.StatusInternalServerError, "internal_error", "读取人物互动失败")
+		return
+	}
+	h.writeJSON(w, http.StatusOK, items)
+}
+
 func (h *HTTP) serveCharacterSlice(w http.ResponseWriter, r *http.Request, section string) {
 	worldID, owner := r.PathValue("w"), r.PathValue("cid")
 	if _, ok := h.worldOrError(w, r, worldID); !ok {
@@ -231,6 +251,8 @@ func (h *HTTP) serveCharacterSlice(w http.ResponseWriter, r *http.Request, secti
 		items, err = h.store.Goals(r.Context(), worldID, owner)
 	case "memory":
 		items, err = h.store.Memories(r.Context(), worldID, owner)
+	case "decisions":
+		items, err = h.store.DecisionsOf(r.Context(), worldID, owner, 30)
 	default:
 		items, err = h.store.Knowledge(r.Context(), worldID, owner)
 	}

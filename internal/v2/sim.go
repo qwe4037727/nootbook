@@ -41,6 +41,9 @@ type SimState struct {
 	Actions       map[string]*CharacterAction
 	Factions      map[string]*FactionState
 	Metrics       WorldMetrics
+	Decisions     map[string]DecisionRecord
+	Effects       map[string]ActiveEffect
+	Social        map[string]SocialInteraction
 }
 
 // Snapshot 在一次读阶段内装载全部领域数据，不在遍历中发起嵌套查询。
@@ -56,6 +59,7 @@ func (s *Store) Snapshot(ctx context.Context, worldID string) (SimState, error) 
 		ActorMemories: map[string][]Memory{}, Relations: []Relation{},
 		Cities: map[string]*CityState{}, Characters: map[string]*CharacterState{},
 		Actions: map[string]*CharacterAction{}, Factions: map[string]*FactionState{},
+		Decisions: map[string]DecisionRecord{}, Effects: map[string]ActiveEffect{}, Social: map[string]SocialInteraction{},
 	}
 	entities, err := s.ListEntities(ctx, worldID, "")
 	if err != nil {
@@ -108,18 +112,22 @@ func (s *Store) Snapshot(ctx context.Context, worldID string) (SimState, error) 
 	}
 	profiles.Close()
 
-	goals, err := s.db.QueryContext(ctx, `SELECT id,owner_id,target_id,description,priority,progress_bp,deadline_tick,status
+	goals, err := s.db.QueryContext(ctx, `SELECT id,owner_id,target_id,description,priority,progress_bp,deadline_tick,status,
+		kind,created_tick,updated_tick,reason,source_seq,completion_json,failure_json
 		FROM character_goal WHERE world_id = ? ORDER BY priority DESC, id`, worldID)
 	if err != nil {
 		return SimState{}, err
 	}
 	for goals.Next() {
 		var g Goal
-		if err := goals.Scan(&g.ID, &g.OwnerID, &g.TargetID, &g.Description, &g.Priority, &g.ProgressBP, &g.DeadlineTick, &g.Status); err != nil {
+		if err := goals.Scan(&g.ID, &g.OwnerID, &g.TargetID, &g.Description, &g.Priority, &g.ProgressBP, &g.DeadlineTick, &g.Status,
+			&g.Kind, &g.CreatedTick, &g.UpdatedTick, &g.Reason, &g.SourceSeq, &g.CompletionJSON, &g.FailureJSON); err != nil {
 			goals.Close()
 			return SimState{}, err
 		}
 		g.WorldID = worldID
+		g.CompletionChecks = decodeObject(g.CompletionJSON)
+		g.FailureChecks = decodeObject(g.FailureJSON)
 		out.Goals[g.OwnerID] = append(out.Goals[g.OwnerID], g)
 	}
 	if err := goals.Err(); err != nil {
@@ -128,14 +136,14 @@ func (s *Store) Snapshot(ctx context.Context, worldID string) (SimState, error) 
 	}
 	goals.Close()
 
-	knowledge, err := s.db.QueryContext(ctx, `SELECT id,owner_id,fact_key,claim,class,confidence_bp,source_memory_id,known_tick,revoked_tick
+	knowledge, err := s.db.QueryContext(ctx, `SELECT id,owner_id,fact_key,claim,class,confidence_bp,source_memory_id,known_tick,revoked_tick,last_checked_tick,expires_tick
 		FROM character_knowledge WHERE world_id = ? ORDER BY known_tick, id`, worldID)
 	if err != nil {
 		return SimState{}, err
 	}
 	for knowledge.Next() {
 		var k Knowledge
-		if err := knowledge.Scan(&k.ID, &k.OwnerID, &k.FactKey, &k.Claim, &k.Class, &k.ConfidenceBP, &k.SourceMemoryID, &k.KnownTick, &k.RevokedTick); err != nil {
+		if err := knowledge.Scan(&k.ID, &k.OwnerID, &k.FactKey, &k.Claim, &k.Class, &k.ConfidenceBP, &k.SourceMemoryID, &k.KnownTick, &k.RevokedTick, &k.LastCheckedTick, &k.ExpiresTick); err != nil {
 			knowledge.Close()
 			return SimState{}, err
 		}
@@ -234,17 +242,21 @@ func (s *Store) loadDynamicsSnapshot(ctx context.Context, out *SimState) error {
 
 	// characters
 	rows, err = s.db.QueryContext(ctx, `SELECT entity_id,status,location_id,cooldown_until,last_action_tick,last_action_kind,
-		last_failure_reason,consecutive_failures,current_action_id,strategy_json,model_last_tick,updated_tick FROM character_state WHERE world_id = ?`, worldID)
+		last_failure_reason,consecutive_failures,current_action_id,strategy_json,model_last_tick,updated_tick,
+		last_goal_tick,last_failure_tick,traits_json,needs_json FROM character_state WHERE world_id = ?`, worldID)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
 		cs := &CharacterState{WorldID: worldID}
 		if err := rows.Scan(&cs.EntityID, &cs.Status, &cs.LocationID, &cs.CooldownUntil, &cs.LastActionTick, &cs.LastActionKind,
-			&cs.LastFailureReason, &cs.ConsecutiveFailures, &cs.CurrentActionID, &cs.StrategyJSON, &cs.ModelLastTick, &cs.UpdatedTick); err != nil {
+			&cs.LastFailureReason, &cs.ConsecutiveFailures, &cs.CurrentActionID, &cs.StrategyJSON, &cs.ModelLastTick, &cs.UpdatedTick,
+			&cs.LastGoalTick, &cs.LastFailureTick, &cs.TraitsJSON, &cs.NeedsJSON); err != nil {
 			rows.Close()
 			return err
 		}
+		cs.Traits = normalizeTraits(decodeObject(cs.TraitsJSON))
+		cs.Needs = normalizeNeeds(decodeObject(cs.NeedsJSON))
 		out.Characters[cs.EntityID] = cs
 	}
 	if err := rows.Err(); err != nil {
@@ -258,7 +270,10 @@ func (s *Store) loadDynamicsSnapshot(ctx context.Context, out *SimState) error {
 			if e, ok := out.Entities[id]; ok {
 				loc = e.LocationID
 			}
-			out.Characters[id] = &CharacterState{WorldID: worldID, EntityID: id, Status: "active", LocationID: loc, StrategyJSON: "{}"}
+			cs := &CharacterState{WorldID: worldID, EntityID: id, Status: "active", LocationID: loc, StrategyJSON: "{}"}
+			cs.Traits = defaultTraits()
+			cs.Needs = defaultNeeds()
+			out.Characters[id] = cs
 		} else if out.Characters[id].LocationID == "" {
 			if e, ok := out.Entities[id]; ok {
 				out.Characters[id].LocationID = e.LocationID
@@ -295,7 +310,7 @@ func (s *Store) loadDynamicsSnapshot(ctx context.Context, out *SimState) error {
 	}
 
 	// active actions
-	rows, err = s.db.QueryContext(ctx, `SELECT id,actor_id,kind,target_id,args_json,status,progress_bp,started_tick,due_tick,completed_tick,result_json,reason,source_seq
+	rows, err = s.db.QueryContext(ctx, `SELECT id,actor_id,kind,target_id,args_json,status,progress_bp,started_tick,due_tick,completed_tick,result_json,reason,source_seq,decision_id
 		FROM character_action WHERE world_id = ? AND status = 'active' ORDER BY id`, worldID)
 	if err != nil {
 		return err
@@ -303,7 +318,7 @@ func (s *Store) loadDynamicsSnapshot(ctx context.Context, out *SimState) error {
 	for rows.Next() {
 		act := &CharacterAction{WorldID: worldID}
 		if err := rows.Scan(&act.ID, &act.ActorID, &act.Kind, &act.TargetID, &act.ArgsJSON, &act.Status, &act.ProgressBP,
-			&act.StartedTick, &act.DueTick, &act.CompletedTick, &act.ResultJSON, &act.Reason, &act.SourceSeq); err != nil {
+			&act.StartedTick, &act.DueTick, &act.CompletedTick, &act.ResultJSON, &act.Reason, &act.SourceSeq, &act.DecisionID); err != nil {
 			rows.Close()
 			return err
 		}
@@ -315,14 +330,88 @@ func (s *Store) loadDynamicsSnapshot(ctx context.Context, out *SimState) error {
 	}
 	rows.Close()
 
+	// V2.2 explainability and persistent effects
+	rows, err = s.db.QueryContext(ctx, `SELECT id,actor_id,tick_no,chosen,waited,reason,needs_json,candidates_json,facts_json,goal_ids_json,result_json,cause_seq,created_ms
+		FROM character_decision WHERE world_id = ? ORDER BY tick_no, id`, worldID)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var rec DecisionRecord
+		var needsJSON, candidatesJSON, factsJSON, goalsJSON, resultJSON string
+		if err := rows.Scan(&rec.ID, &rec.ActorID, &rec.TickNo, &rec.Chosen, &rec.Waited, &rec.Reason,
+			&needsJSON, &candidatesJSON, &factsJSON, &goalsJSON, &resultJSON, &rec.CauseSeq, &rec.CreatedMS); err != nil {
+			rows.Close()
+			return err
+		}
+		rec.WorldID = worldID
+		_ = json.Unmarshal([]byte(needsJSON), &rec.Needs)
+		_ = json.Unmarshal([]byte(candidatesJSON), &rec.Candidates)
+		_ = json.Unmarshal([]byte(factsJSON), &rec.Facts)
+		_ = json.Unmarshal([]byte(goalsJSON), &rec.GoalIDs)
+		_ = json.Unmarshal([]byte(resultJSON), &rec.Result)
+		out.Decisions[rec.ID] = rec
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	rows, err = s.db.QueryContext(ctx, `SELECT id,source_seq,kind,target_id,magnitude_bp,start_tick,until_tick,last_applied_tick,status,payload_json
+		FROM active_effect WHERE world_id = ? ORDER BY id`, worldID)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var eff ActiveEffect
+		var payloadJSON string
+		if err := rows.Scan(&eff.ID, &eff.SourceSeq, &eff.Kind, &eff.TargetID, &eff.MagnitudeBP,
+			&eff.StartTick, &eff.UntilTick, &eff.LastAppliedTick, &eff.Status, &payloadJSON); err != nil {
+			rows.Close()
+			return err
+		}
+		eff.WorldID = worldID
+		eff.Payload = decodeObject(payloadJSON)
+		out.Effects[eff.ID] = eff
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	rows, err = s.db.QueryContext(ctx, `SELECT id,tick_no,src_id,dst_id,kind,motive,outcome,result_json,source_seq
+		FROM social_interaction WHERE world_id = ? ORDER BY tick_no, id`, worldID)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var si SocialInteraction
+		var resultJSON string
+		if err := rows.Scan(&si.ID, &si.TickNo, &si.SrcID, &si.DstID, &si.Kind, &si.Motive, &si.Outcome, &resultJSON, &si.SourceSeq); err != nil {
+			rows.Close()
+			return err
+		}
+		si.WorldID = worldID
+		si.Result = decodeObject(resultJSON)
+		out.Social[si.ID] = si
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
 	// metrics
 	metrics := WorldMetrics{
 		WorldID: worldID, Produced: map[string]int64{}, Consumed: map[string]int64{},
-		Spoiled: map[string]int64{}, Unmet: map[string]int64{}, Prices: map[string]int64{},
+		Spoiled: map[string]int64{}, Imported: map[string]int64{}, Exported: map[string]int64{},
+		Special: map[string]int64{}, Unmet: map[string]int64{}, Prices: map[string]int64{},
 	}
-	var producedJSON, consumedJSON, spoiledJSON, unmetJSON, pricesJSON string
-	err = s.db.QueryRowContext(ctx, `SELECT produced_json,consumed_json,spoiled_json,unmet_json,prices_json,trades,migrations,actions_total,actions_succeeded,actions_failed,relation_changes,crises_started,crises_resolved,effective_events,updated_tick FROM world_metrics WHERE world_id = ?`, worldID).
-		Scan(&producedJSON, &consumedJSON, &spoiledJSON, &unmetJSON, &pricesJSON, &metrics.Trades, &metrics.Migrations, &metrics.ActionsTotal, &metrics.ActionsSucceeded,
+	var producedJSON, consumedJSON, spoiledJSON, importedJSON, exportedJSON, specialJSON, unmetJSON, pricesJSON string
+	err = s.db.QueryRowContext(ctx, `SELECT produced_json,consumed_json,spoiled_json,imported_json,exported_json,special_json,unmet_json,prices_json,trades,migrations,actions_total,actions_succeeded,actions_failed,relation_changes,crises_started,crises_resolved,effective_events,updated_tick FROM world_metrics WHERE world_id = ?`, worldID).
+		Scan(&producedJSON, &consumedJSON, &spoiledJSON, &importedJSON, &exportedJSON, &specialJSON, &unmetJSON, &pricesJSON, &metrics.Trades, &metrics.Migrations, &metrics.ActionsTotal, &metrics.ActionsSucceeded,
 			&metrics.ActionsFailed, &metrics.RelationChanges, &metrics.CrisesStarted, &metrics.CrisesResolved, &metrics.EffectiveEvents, &metrics.UpdatedTick)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -331,6 +420,9 @@ func (s *Store) loadDynamicsSnapshot(ctx context.Context, out *SimState) error {
 		_ = json.Unmarshal([]byte(producedJSON), &metrics.Produced)
 		_ = json.Unmarshal([]byte(consumedJSON), &metrics.Consumed)
 		_ = json.Unmarshal([]byte(spoiledJSON), &metrics.Spoiled)
+		_ = json.Unmarshal([]byte(importedJSON), &metrics.Imported)
+		_ = json.Unmarshal([]byte(exportedJSON), &metrics.Exported)
+		_ = json.Unmarshal([]byte(specialJSON), &metrics.Special)
 		_ = json.Unmarshal([]byte(unmetJSON), &metrics.Unmet)
 		_ = json.Unmarshal([]byte(pricesJSON), &metrics.Prices)
 		if metrics.Produced == nil {
@@ -347,6 +439,15 @@ func (s *Store) loadDynamicsSnapshot(ctx context.Context, out *SimState) error {
 		}
 		if metrics.Prices == nil {
 			metrics.Prices = map[string]int64{}
+		}
+		if metrics.Imported == nil {
+			metrics.Imported = map[string]int64{}
+		}
+		if metrics.Exported == nil {
+			metrics.Exported = map[string]int64{}
+		}
+		if metrics.Special == nil {
+			metrics.Special = map[string]int64{}
 		}
 	}
 	out.Metrics = metrics
@@ -443,6 +544,9 @@ func (st *SimState) hasFact(actorID, factKey string, tick int64) bool {
 		if k.RevokedTick != 0 && k.RevokedTick <= tick {
 			continue
 		}
+		if k.ExpiresTick > 0 && k.ExpiresTick <= tick {
+			continue
+		}
 		return true
 	}
 	return false
@@ -458,14 +562,24 @@ func (st *SimState) hasRelation(src, dst, kind string) bool {
 }
 
 type eventSpec struct {
-	TickNo   int64
-	ActorID  string
-	Kind     string
-	Summary  string
-	Class    string
-	CauseIdx int
-	Payload  map[string]any
-	Seq      int64
+	TickNo       int64
+	ActorID      string
+	Kind         string
+	Summary      string
+	Class        string
+	Level        string
+	Participants []string
+	LocationID   string
+	Related      []string
+	Trigger      string
+	CauseIdx     int
+	CauseSeqs    []int64
+	GoalID       string
+	StateBefore  map[string]any
+	StateAfter   map[string]any
+	Impact       map[string]any
+	Payload      map[string]any
+	Seq          int64
 }
 
 type stockChange struct {
@@ -510,6 +624,9 @@ type candidate struct {
 	Level      int            `json:"level"`
 	ProposalID string         `json:"proposalId,omitempty"`
 	Utility    int64          `json:"utility,omitempty"`
+	Reason     string         `json:"reason,omitempty"`
+	GoalID     string         `json:"goalId,omitempty"`
+	DecisionID string         `json:"decisionId,omitempty"`
 }
 
 type pendingCandidate struct {
@@ -532,6 +649,9 @@ type dayRun struct {
 	actionSeq     int
 	relationDirty map[string]bool
 	goalDirty     map[string]bool
+	decisions     []DecisionRecord
+	effects       []ActiveEffect
+	social        []SocialInteraction
 }
 
 func (d *dayRun) emit(ev eventSpec) int {
@@ -831,9 +951,12 @@ func (e *Engine) Run(ctx context.Context, cmd RunCommand) (RunResult, error) {
 		}
 		now := time.Now().UnixMilli()
 		for _, ev := range allEvents {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO world_event(seq,world_id,tick_no,minute,actor_id,kind,summary,class,cause_seq,payload_json,created_ms)
-				VALUES(?,?,?,?,?,?,?,?,?,?,?)`, ev.Seq, cmd.WorldID, ev.TickNo, 1440, ev.ActorID, ev.Kind, ev.Summary,
-				ev.Class, int64FromPayload(ev.Payload, "causeSeq"), mustJSON(ev.Payload), now); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO world_event(seq,world_id,tick_no,minute,actor_id,kind,summary,class,event_level,
+				participants_json,location_id,related_json,trigger,cause_seq,cause_seqs_json,goal_id,state_before_json,state_after_json,impact_json,payload_json,created_ms)
+				VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, ev.Seq, cmd.WorldID, ev.TickNo, 1440, ev.ActorID, ev.Kind, ev.Summary,
+				ev.Class, ev.Level, mustJSON(ev.Participants), ev.LocationID, mustJSON(ev.Related), ev.Trigger,
+				int64FromPayload(ev.Payload, "causeSeq"), mustJSON(ev.CauseSeqs), ev.GoalID, mustJSON(ev.StateBefore),
+				mustJSON(ev.StateAfter), mustJSON(ev.Impact), mustJSON(ev.Payload), now); err != nil {
 				return err
 			}
 		}
@@ -869,8 +992,8 @@ func (e *Engine) Run(ctx context.Context, cmd RunCommand) (RunResult, error) {
 			}
 		}
 		for _, know := range allKnowledge {
-			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO character_knowledge(id,world_id,owner_id,fact_key,claim,class,confidence_bp,source_memory_id,known_tick,revoked_tick) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-				know.ID, cmd.WorldID, know.OwnerID, know.FactKey, know.Claim, know.Class, know.ConfidenceBP, know.SourceMemoryID, know.KnownTick, know.RevokedTick); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO character_knowledge(id,world_id,owner_id,fact_key,claim,class,confidence_bp,source_memory_id,known_tick,revoked_tick,last_checked_tick,expires_tick) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+				know.ID, cmd.WorldID, know.OwnerID, know.FactKey, know.Claim, know.Class, know.ConfidenceBP, know.SourceMemoryID, know.KnownTick, know.RevokedTick, know.LastCheckedTick, know.ExpiresTick); err != nil {
 				return err
 			}
 		}
@@ -967,15 +1090,19 @@ func (e *Engine) persistDynamics(ctx context.Context, tx *sql.Tx, worldID string
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO character_state(world_id,entity_id,status,location_id,cooldown_until,last_action_tick,last_action_kind,
-			last_failure_reason,consecutive_failures,current_action_id,strategy_json,model_last_tick,updated_tick)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+			last_failure_reason,consecutive_failures,current_action_id,strategy_json,model_last_tick,updated_tick,
+			last_goal_tick,last_failure_tick,traits_json,needs_json)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(world_id,entity_id) DO UPDATE SET status=excluded.status, location_id=excluded.location_id,
 			cooldown_until=excluded.cooldown_until, last_action_tick=excluded.last_action_tick, last_action_kind=excluded.last_action_kind,
 			last_failure_reason=excluded.last_failure_reason, consecutive_failures=excluded.consecutive_failures,
 			current_action_id=excluded.current_action_id, strategy_json=excluded.strategy_json,
-			model_last_tick=excluded.model_last_tick, updated_tick=excluded.updated_tick`,
+			model_last_tick=excluded.model_last_tick, updated_tick=excluded.updated_tick,
+			last_goal_tick=excluded.last_goal_tick, last_failure_tick=excluded.last_failure_tick,
+			traits_json=excluded.traits_json, needs_json=excluded.needs_json`,
 			worldID, id, cs.Status, cs.LocationID, cs.CooldownUntil, cs.LastActionTick, cs.LastActionKind,
-			cs.LastFailureReason, cs.ConsecutiveFailures, cs.CurrentActionID, cs.StrategyJSON, cs.ModelLastTick, cs.UpdatedTick); err != nil {
+			cs.LastFailureReason, cs.ConsecutiveFailures, cs.CurrentActionID, cs.StrategyJSON, cs.ModelLastTick, cs.UpdatedTick,
+			cs.LastGoalTick, cs.LastFailureTick, cs.TraitsJSON, cs.NeedsJSON); err != nil {
 			return err
 		}
 		if ent, ok := state.Entities[id]; ok && ent.Kind == "character" {
@@ -1000,11 +1127,11 @@ func (e *Engine) persistDynamics(ctx context.Context, tx *sql.Tx, worldID string
 		if fs == nil {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO faction_state(world_id,entity_id,status,last_action_tick,strategy_json,updated_tick)
-			VALUES(?,?,?,?,?,?)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO faction_state(world_id,entity_id,status,last_action_tick,strategy_json,updated_tick,policy_json)
+			VALUES(?,?,?,?,?,?,?)
 			ON CONFLICT(world_id,entity_id) DO UPDATE SET status=excluded.status, last_action_tick=excluded.last_action_tick,
-			strategy_json=excluded.strategy_json, updated_tick=excluded.updated_tick`,
-			worldID, id, fs.Status, fs.LastActionTick, fs.StrategyJSON, fs.UpdatedTick); err != nil {
+			strategy_json=excluded.strategy_json, updated_tick=excluded.updated_tick, policy_json=excluded.policy_json`,
+			worldID, id, fs.Status, fs.LastActionTick, fs.StrategyJSON, fs.UpdatedTick, fs.PolicyJSON); err != nil {
 			return err
 		}
 	}
@@ -1019,17 +1146,17 @@ func (e *Engine) persistDynamics(ctx context.Context, tx *sql.Tx, worldID string
 		if act == nil {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO character_action(id,world_id,actor_id,kind,target_id,args_json,status,progress_bp,started_tick,due_tick,completed_tick,result_json,reason,source_seq)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO character_action(id,world_id,actor_id,kind,target_id,args_json,status,progress_bp,started_tick,due_tick,completed_tick,result_json,reason,source_seq,decision_id)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			act.ID, worldID, act.ActorID, act.Kind, act.TargetID, act.ArgsJSON, act.Status, act.ProgressBP,
-			act.StartedTick, act.DueTick, act.CompletedTick, act.ResultJSON, act.Reason, act.SourceSeq); err != nil {
+			act.StartedTick, act.DueTick, act.CompletedTick, act.ResultJSON, act.Reason, act.SourceSeq, act.DecisionID); err != nil {
 			return err
 		}
 	}
-	// relati ons & goals
+	// relations & goals
 	for _, rel := range state.Relations {
-		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO relation(id,world_id,src_id,dst_id,kind,strength,note) VALUES(?,?,?,?,?,?,?)`,
-			rel.ID, worldID, rel.SrcID, rel.DstID, rel.Kind, rel.Strength, rel.Note); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO relation(id,world_id,src_id,dst_id,kind,strength,note,updated_tick,source_seq,reason) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+			rel.ID, worldID, rel.SrcID, rel.DstID, rel.Kind, rel.Strength, rel.Note, rel.UpdatedTick, rel.SourceSeq, rel.Reason); err != nil {
 			return err
 		}
 	}
@@ -1039,22 +1166,69 @@ func (e *Engine) persistDynamics(ctx context.Context, tx *sql.Tx, worldID string
 	}
 	sort.Slice(goals, func(i, j int) bool { return goals[i].ID < goals[j].ID })
 	for _, g := range goals {
-		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO character_goal(id,world_id,owner_id,target_id,description,priority,progress_bp,deadline_tick,status) VALUES(?,?,?,?,?,?,?,?,?)`,
-			g.ID, worldID, g.OwnerID, g.TargetID, g.Description, g.Priority, g.ProgressBP, g.DeadlineTick, g.Status); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO character_goal(id,world_id,owner_id,target_id,description,priority,progress_bp,deadline_tick,status,
+			kind,created_tick,updated_tick,reason,source_seq,completion_json,failure_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			g.ID, worldID, g.OwnerID, g.TargetID, g.Description, g.Priority, g.ProgressBP, g.DeadlineTick, g.Status,
+			g.Kind, g.CreatedTick, g.UpdatedTick, g.Reason, g.SourceSeq, g.CompletionJSON, g.FailureJSON); err != nil {
 			return err
 		}
 	}
 	// metrics
 	m := state.Metrics
-	if _, err := tx.ExecContext(ctx, `INSERT INTO world_metrics(world_id,produced_json,consumed_json,spoiled_json,unmet_json,prices_json,trades,migrations,actions_total,actions_succeeded,actions_failed,relation_changes,crises_started,crises_resolved,effective_events,updated_tick)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO world_metrics(world_id,produced_json,consumed_json,spoiled_json,unmet_json,prices_json,trades,migrations,actions_total,actions_succeeded,actions_failed,relation_changes,crises_started,crises_resolved,effective_events,updated_tick,
+		imported_json,exported_json,special_json)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(world_id) DO UPDATE SET produced_json=excluded.produced_json, consumed_json=excluded.consumed_json, spoiled_json=excluded.spoiled_json, unmet_json=excluded.unmet_json,
 		prices_json=excluded.prices_json, trades=excluded.trades, migrations=excluded.migrations, actions_total=excluded.actions_total,
 		actions_succeeded=excluded.actions_succeeded, actions_failed=excluded.actions_failed, relation_changes=excluded.relation_changes,
-		crises_started=excluded.crises_started, crises_resolved=excluded.crises_resolved, effective_events=excluded.effective_events, updated_tick=excluded.updated_tick`,
+		crises_started=excluded.crises_started, crises_resolved=excluded.crises_resolved, effective_events=excluded.effective_events, updated_tick=excluded.updated_tick,
+		imported_json=excluded.imported_json, exported_json=excluded.exported_json, special_json=excluded.special_json`,
 		worldID, mustJSON(m.Produced), mustJSON(m.Consumed), mustJSON(m.Spoiled), mustJSON(m.Unmet), mustJSON(m.Prices), m.Trades, m.Migrations,
-		m.ActionsTotal, m.ActionsSucceeded, m.ActionsFailed, m.RelationChanges, m.CrisesStarted, m.CrisesResolved, m.EffectiveEvents, m.UpdatedTick); err != nil {
+		m.ActionsTotal, m.ActionsSucceeded, m.ActionsFailed, m.RelationChanges, m.CrisesStarted, m.CrisesResolved, m.EffectiveEvents, m.UpdatedTick,
+		mustJSON(m.Imported), mustJSON(m.Exported), mustJSON(m.Special)); err != nil {
 		return err
+	}
+	// V2.2 决策记录、持续影响与社交互动
+	decIDs := make([]string, 0, len(state.Decisions))
+	for id := range state.Decisions {
+		decIDs = append(decIDs, id)
+	}
+	sort.Strings(decIDs)
+	for _, id := range decIDs {
+		rec := state.Decisions[id]
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO character_decision(id,world_id,actor_id,tick_no,chosen,waited,reason,
+			needs_json,candidates_json,facts_json,goal_ids_json,result_json,cause_seq,created_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			rec.ID, worldID, rec.ActorID, rec.TickNo, rec.Chosen, rec.Waited, rec.Reason,
+			mustJSON(rec.Needs), mustJSON(rec.Candidates), mustJSON(rec.Facts), mustJSON(rec.GoalIDs),
+			mustJSON(rec.Result), rec.CauseSeq, rec.CreatedMS); err != nil {
+			return err
+		}
+	}
+	effIDs := make([]string, 0, len(state.Effects))
+	for id := range state.Effects {
+		effIDs = append(effIDs, id)
+	}
+	sort.Strings(effIDs)
+	for _, id := range effIDs {
+		eff := state.Effects[id]
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO active_effect(id,world_id,source_seq,kind,target_id,magnitude_bp,
+			start_tick,until_tick,last_applied_tick,status,payload_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+			eff.ID, worldID, eff.SourceSeq, eff.Kind, eff.TargetID, eff.MagnitudeBP,
+			eff.StartTick, eff.UntilTick, eff.LastAppliedTick, eff.Status, mustJSON(eff.Payload)); err != nil {
+			return err
+		}
+	}
+	socIDs := make([]string, 0, len(state.Social))
+	for id := range state.Social {
+		socIDs = append(socIDs, id)
+	}
+	sort.Strings(socIDs)
+	for _, id := range socIDs {
+		si := state.Social[id]
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO social_interaction(id,world_id,tick_no,src_id,dst_id,kind,motive,outcome,result_json,source_seq) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+			si.ID, worldID, si.TickNo, si.SrcID, si.DstID, si.Kind, si.Motive, si.Outcome, mustJSON(si.Result), si.SourceSeq); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -1068,6 +1242,12 @@ func (e *Engine) simulateDay(ctx context.Context, d *dayRun, issuer string, mode
 		Summary: fmt.Sprintf("第 %d 日结算开始", tick),
 		Payload: map[string]any{"tick": tick, "season": st.Env.Season, "droughtBp": st.Env.DroughtBP},
 	})
+	d.ensureV22Actors()
+	for _, actorID := range sortedActors(st) {
+		d.updateNeeds(actorID)
+	}
+	d.applyActiveEffects()
+	d.updateGoalProgress()
 	for _, ev := range updateEnvironment(st, tick) {
 		d.emit(ev)
 	}
@@ -1234,6 +1414,7 @@ func (e *Engine) simulateDay(ctx context.Context, d *dayRun, issuer string, mode
 			BaseSeq: st.World.HeadSeq, CreatedMS: time.Now().UnixMilli(),
 		}
 		if res.ok {
+			d.finalizeDecision(cand, "", true)
 			record.Status = "executed"
 			record.Reason = ""
 			executed++
@@ -1250,6 +1431,7 @@ func (e *Engine) simulateDay(ctx context.Context, d *dayRun, issuer string, mode
 				d.witnessAction(cand, d.events[res.primary].Summary, res.primary)
 			}
 		} else {
+			d.finalizeDecision(cand, res.reason, false)
 			rejected++
 			record.Reason = res.reason
 			idx := d.emit(eventSpec{
@@ -1261,6 +1443,7 @@ func (e *Engine) simulateDay(ctx context.Context, d *dayRun, issuer string, mode
 		}
 		d.proposals = append(d.proposals, record)
 	}
+	d.reevaluateGoals()
 	d.expireGoals()
 	return executed, rejected, degraded
 }
@@ -1307,6 +1490,14 @@ func decodeStringSlice(raw string) []string {
 	out := []string{}
 	if err := json.Unmarshal([]byte(raw), &out); err != nil {
 		return []string{}
+	}
+	return out
+}
+
+func decodeInt64Slice(raw string) []int64 {
+	out := []int64{}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return []int64{}
 	}
 	return out
 }

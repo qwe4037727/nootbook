@@ -7,9 +7,11 @@ import (
 )
 
 type actorChoice struct {
-	cand     candidate
-	utility  int64
-	strategy string
+	cand      candidate
+	utility   int64
+	strategy  string
+	reason    string
+	breakdown map[string]int64
 }
 
 func strategyForKind(kind string) string {
@@ -76,7 +78,7 @@ func kindLabel(kind string) string {
 
 // decideActor 基于行动者可见信息（所在城市状态、已知事实、目标、失败历史）评估候选行动。
 // 没有写死的日期取模；允许主动等待（返回 nil），不要求每天产生事件。
-func (d *dayRun) decideActor(actorID string) *actorChoice {
+func (d *dayRun) decideActorV21(actorID string) *actorChoice {
 	st := d.st
 	tick := d.tick
 	cs := st.Characters[actorID]
@@ -133,11 +135,30 @@ func (d *dayRun) decideActor(actorID string) *actorChoice {
 			if city.UnmetGrain > 0 {
 				base += 30
 			}
+			// 关系已被封锁的目标不生成求援候选：明知会被拒绝的行动不应反复进入决策。
+			blockedKinds := configStrings(rule, "blockedRelationKinds")
+			if len(blockedKinds) == 0 {
+				blockedKinds = []string{"敌对"}
+			}
+			isBlocked := func(targetID string) bool {
+				for _, kind := range blockedKinds {
+					if st.hasRelationEither(targetID, cityID, kind) || st.hasRelationEither(targetID, actorID, kind) {
+						return true
+					}
+				}
+				return false
+			}
 			amount := configInt(rule, "amount", 120)
 			factionAmount := configInt(rule, "factionAmount", 40)
 			// 已知余粮的城市目标
 			for _, targetID := range configStrings(rule, "targets") {
 				if targetID == cityID || st.Entities[targetID].Kind != "city" {
+					continue
+				}
+				if isBlocked(targetID) {
+					continue
+				}
+				if st.amount(targetID, "grain") < amount {
 					continue
 				}
 				known := requiredFact == "" || st.hasFact(actorID, requiredFact, tick)
@@ -159,6 +180,12 @@ func (d *dayRun) decideActor(actorID string) *actorChoice {
 					continue
 				}
 				if st.Entities[rel.DstID].Kind != "faction" {
+					continue
+				}
+				if isBlocked(rel.DstID) {
+					continue
+				}
+				if st.amount(rel.DstID, "grain") < factionAmount {
 					continue
 				}
 				consider(base-8, "向所属势力"+entityName(st, rel.DstID)+"请援", candidate{
@@ -384,6 +411,49 @@ func (d *dayRun) completeAction(act *CharacterAction) map[string]any {
 		}
 		d.memory(act.ActorID, fmt.Sprintf("调查完成：在%s查出账外余粮 %d 石", entityName(st, target), recovered), 85, primary)
 		return map[string]any{"hiddenGrain": recovered, "factKey": resultFact, "cityId": target}
+	case "GatherMarketInfo":
+		rule := st.Rules["ALLOW_GATHER_INFO"]
+		targetID := act.TargetID
+		validTicks := configInt(rule, "validTicks", 90)
+		confidence := configInt(rule, "confidenceBp", 8200)
+		facts := []string{}
+		for _, res := range resourceKeys {
+			stock := st.amount(targetID, res)
+			reserve := stock * configInt(st.Rules["TRADE_DYNAMICS"], "reserveBp", 2000) / 10000
+			if targetCity := st.Cities[targetID]; targetCity != nil && targetCity.Status != "abandoned" && targetCity.Population > 0 {
+				reserve = max64(reserve, cityNeed(st, targetID, res, d.tick)*10)
+			}
+			kind := ""
+			claim := ""
+			switch {
+			case stock >= reserve*2+1:
+				kind = "surplus"
+				claim = entityName(st, targetID) + "的" + resourceName(res) + "储备高于安全线"
+			case reserve > 0 && stock < reserve/2:
+				kind = "shortage"
+				claim = entityName(st, targetID) + "的" + resourceName(res) + "储备低于安全线"
+			}
+			if kind == "" {
+				continue
+			}
+			factKey := "market_" + targetID + "_" + res + "_" + kind
+			k := d.addKnowledge(act.ActorID, factKey, claim, "Observed", confidence)
+			k.ExpiresTick = d.tick + validTicks
+			d.knowledge = append(d.knowledge, k)
+			facts = append(facts, factKey)
+		}
+		primary := d.emit(eventSpec{
+			Kind: "ActionCompleted", Class: "Canon", ActorID: act.ActorID, CauseIdx: d.dailyIdx,
+			Level: "important", Trigger: "market_info_gathered",
+			StateAfter: map[string]any{"facts": facts, "targetId": targetID},
+			Summary:    fmt.Sprintf("%s 完成对%s的供需打探，获得 %d 条可验证信息", actorName(st, act.ActorID), entityName(st, targetID), len(facts)),
+			Payload: map[string]any{
+				"actionId": act.ID, "actorId": act.ActorID, "kind": act.Kind, "targetId": targetID,
+				"progressBp": 100, "facts": facts, "validTicks": validTicks,
+			},
+		})
+		d.memory(act.ActorID, fmt.Sprintf("核实了%s的供需信息：%s", entityName(st, targetID), strings.Join(facts, "、")), 70, primary)
+		return map[string]any{"facts": facts, "targetId": targetID}
 	case "Rationing":
 		if cs := st.Cities[act.TargetID]; cs != nil {
 			cs.RationingUntilTick = 0
@@ -574,6 +644,7 @@ func (d *dayRun) onActionRejected(cand candidate, reason string, rejectedIdx int
 	cs.ConsecutiveFailures++
 	cs.LastFailureReason = reason
 	cs.LastActionKind = cand.Kind
+	cs.LastFailureTick = d.tick
 	cs.CooldownUntil = d.tick + failTicks
 	cs.UpdatedTick = d.tick
 	cs.Strategy = strategyAfterFailure(cand.Kind, reason)
@@ -631,11 +702,20 @@ func (d *dayRun) decideFactions() []*actorChoice {
 			continue
 		}
 		if anyBool(cfg["trader"], false) {
+			// V2.2：商队势力周期性侦察市场，并基于有效行情自主组织贸易。
+			d.factionScout(facID)
+			for _, tc := range d.factionTradeCandidates(facID) {
+				out = append(out, &actorChoice{
+					cand:     tc,
+					utility:  tc.Utility,
+					strategy: fmt.Sprintf("主动贸易：以 %v %s换 %v %s", tc.Args["giveAmount"], unitFor(anyString(tc.Args["giveResource"], "")), tc.Args["takeAmount"], unitFor(anyString(tc.Args["takeResource"], ""))),
+				})
+			}
 			strategy := "等待商机"
 			if st.amount(facID, "grain") < 60 && st.amount(facID, "horse") < 20 {
 				strategy = "储备不足"
 			}
-			if fs.Strategy != strategy {
+			if fs.Strategy != strategy && fs.UpdatedTick != d.tick {
 				fs.Strategy = strategy
 				fs.StrategyJSON = mustJSON(map[string]any{"strategy": "trader", "grain": st.amount(facID, "grain"), "horse": st.amount(facID, "horse")})
 				fs.UpdatedTick = d.tick
