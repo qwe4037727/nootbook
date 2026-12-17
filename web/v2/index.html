@@ -3,25 +3,43 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>The World V2 · 灰烬王国</title>
+<title>THE WORLD · V2.3 · 灰烬王国</title>
 <link rel="stylesheet" href="/v2/theme.css">
 <script defer src="/v2/api.js"></script>
 <script defer src="/v2/state.js"></script>
+<script defer src="/v2/mapstage.js"></script>
+<script defer src="/v2/components.js"></script>
 <script defer src="/v2/world.js"></script>
 <script defer src="/v2/map.js"></script>
+<script defer src="/v2/settlement.js"></script>
 <script defer src="/v2/characters.js"></script>
 <script defer src="/v2/timeline.js"></script>
 <script defer src="/v2/simulation.js"></script>
 <script defer src="/v2/app.js"></script>
 </head>
 <body>
-<header>
-  <a class="brand" href="#world"><svg viewBox="0 0 48 48" width="42" fill="none" stroke="currentColor"><circle cx="24" cy="24" r="16"/><ellipse cx="24" cy="24" rx="24" ry="7" transform="rotate(-36 24 24)"/><path fill="currentColor" d="M24 3l3 17 11 4-11 3-3 17-3-17-11-3 11-4z"/></svg>THE WORLD</a>
-  <nav></nav>
-  <div class="tools"><button data-action="refresh" title="刷新世界" aria-label="刷新世界">↻</button><a href="/">返回 V1 ↗</a></div>
+<header id="topbar">
+  <a class="brand" href="#world" aria-label="THE WORLD 世界概览">
+    <svg viewBox="0 0 48 48" width="30" fill="none" stroke="currentColor" aria-hidden="true"><circle cx="24" cy="24" r="16"/><ellipse cx="24" cy="24" rx="24" ry="7" transform="rotate(-36 24 24)"/><path fill="currentColor" stroke="none" d="M24 3l3 17 11 4-11 3-3 17-3-17-11-3 11-4z"/></svg>
+    <span>THE WORLD</span><em>V2.3</em>
+  </a>
+  <nav id="nav" aria-label="世界导航"></nav>
+  <div class="tools">
+    <div class="day-chip" id="headDay"></div>
+    <button class="icon-btn" data-action="refresh" title="刷新世界" aria-label="刷新世界">↻</button>
+    <a class="v1-link" href="/">返回 V1 ↗</a>
+  </div>
 </header>
-<main>正在载入世界…</main>
-<footer></footer>
-<div id="status" role="status"></div>
+<div id="railHost" class="rail-host" aria-live="polite"></div>
+<main id="main">
+  <section class="empty-hero">
+    <span class="eyebrow">THE WORLD · V2.3</span>
+    <h1>灰烬王国</h1>
+    <p>正在载入世界数据…</p>
+    <div class="loading-bar"><i></i></div>
+  </section>
+</main>
+<footer id="timebar" aria-label="世界时间轴"></footer>
+<div id="status" class="toast" role="status"></div>
 </body>
 </html>

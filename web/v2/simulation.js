@@ -59,12 +59,12 @@
       return amountField("amount", "粮食数量（石）", d.amount);
     }
     if (d.kind === "Investigate") {
-      return `<label>调查主题<input name="subject" type="text" value="${esc(d.subject)}" placeholder="例如 granary"></label>`;
+      return `<label class="wide">调查主题<input name="subject" type="text" value="${esc(d.subject)}" placeholder="例如 granary"></label>`;
     }
     if (SELF_TARGET_KINDS.includes(d.kind)) {
-      return `<p class="preview">此行动无需数量参数，由规则配置决定效果与持续天数。</p>`;
+      return `<p class="preview wide">此行动无需数量参数，由规则配置决定效果与持续天数。</p>`;
     }
-    return `${`<label>付出资源<select name="giveResource">${list(resources, r => `<option value="${esc(r.id.replace(/^res_/, ""))}" ${d.giveResource === r.id.replace(/^res_/, "") ? "selected" : ""}>${TW.nameOf(r.id)}</option>`)}</select></label>`}
+    return `<label>付出资源<select name="giveResource">${list(resources, r => `<option value="${esc(r.id.replace(/^res_/, ""))}" ${d.giveResource === r.id.replace(/^res_/, "") ? "selected" : ""}>${TW.nameOf(r.id)}</option>`)}</select></label>
       ${amountField("giveAmount", "付出数量", d.giveAmount)}
       <label>换取资源<select name="takeResource">${list(resources, r => `<option value="${esc(r.id.replace(/^res_/, ""))}" ${d.takeResource === r.id.replace(/^res_/, "") ? "selected" : ""}>${TW.nameOf(r.id)}</option>`)}</select></label>
       ${amountField("takeAmount", "换取数量", d.takeAmount)}`;
@@ -102,7 +102,7 @@
     if (value === null || value === undefined) return "—";
     if (typeof value === "object") {
       const text = JSON.stringify(value);
-      return text.length > 90 ? text.slice(0, 88) + "…" : text;
+      return text.length > 70 ? text.slice(0, 68) + "…" : text;
     }
     if (key === "entityId") return TW.rawName(value);
     return String(value);
@@ -115,42 +115,38 @@
         const label = meta.params[key] || key;
         return `<span class="param"><small>${esc(label)}</small><b title="${esc(paramValue(key, value))}">${esc(paramValue(key, value))}</b></span>`;
       });
-      return `<div class="rule-card">
-        <div class="rule-head"><b>${esc(meta.name)}</b><small>${esc(r.opcode)} · 优先级 ${r.priority}</small>
-          <button class="box" data-rule="${esc(r.id)}" aria-pressed="${r.enabled}">${r.enabled ? "已启用" : "已停用"}</button></div>
+      return `<div class="rule-card ${r.enabled ? "on" : "off"}">
+        <div class="rule-head">
+          <div><b>${esc(meta.name)}</b><small>${esc(r.opcode)} · 优先级 ${r.priority}</small></div>
+          <button class="switch ${r.enabled ? "on" : ""}" data-rule="${esc(r.id)}" aria-pressed="${r.enabled}" title="${r.enabled ? "点击停用" : "点击启用"}"><i></i><span>${r.enabled ? "已启用" : "已停用"}</span></button>
+        </div>
         <p>${esc(meta.desc)}</p>
-        <p class="rule-meta">生效参数（只读）　${params || "无参数"}</p>
-        <p class="rule-meta">可能影响　${esc(meta.affects)}　·　当前${r.enabled ? "启用" : "停用"}</p>
-        <small>后端当前仅支持启停规则，参数不可由前端修改。</small>
+        <p class="rule-meta"><span>可能影响</span>${esc(meta.affects)}</p>
+        <details class="rule-params"><summary>生效参数（只读，${Object.keys(r.config || {}).length} 项）</summary><div class="param-grid">${params || "无参数"}</div></details>
       </div>`;
     });
   }
 
   function metricCards() {
     const m = S.data.metrics || {};
-    const env = S.data.environment || {};
     const successRate = m.actionsTotal ? Math.round((m.actionsSucceeded / m.actionsTotal) * 100) : 0;
-    const resources = ["grain", "water", "charcoal", "horse"];
-    const resourceRows = list(resources, res => {
-      const prod = m.produced?.[res] ?? 0, cons = m.consumed?.[res] ?? 0, spoil = m.spoiled?.[res] ?? 0, unmet = m.unmet?.[res] ?? 0;
-      const price = m.prices?.[res];
-      return `<div class="row"><span>${esc(TW.resourceName(res))}</span>
-        <span>累计产 ${TW.num(prod)}　耗 ${TW.num(cons)}　损 ${TW.num(spoil)}　未满足 <b class="${unmet > 0 ? "warn" : ""}">${TW.num(unmet)}</b></span>
-        <small>${price ? `价格指数 ${TW.pct(price, 0)}` : "无市场报价"}</small></div>`;
-    });
     return `<div class="metric-grid">
       <div class="metric"><small>世界日</small><b>${S.data.world.tickNo}</b></div>
-      <div class="metric"><small>季节 / 天气</small><b>${esc(TW.seasons[env.season] || env.season || "—")} · ${esc(env.weather || "—")}</b></div>
-      <div class="metric"><small>旱情 / 降雨</small><b>${TW.pct(env.droughtBp || 0, 0)} / ${TW.pct(env.rainfallBp || 0, 0)}</b></div>
-      <div class="metric"><small>成功贸易</small><b>${TW.num(m.trades || 0)}</b></div>
-      <div class="metric"><small>累计迁移人数</small><b>${TW.num(m.migrations || 0)}</b></div>
-      <div class="metric"><small>行动成功 / 失败</small><b>${TW.num(m.actionsSucceeded || 0)} / ${TW.num(m.actionsFailed || 0)}（${successRate}%）</b></div>
+      <div class="metric"><small>累计成功贸易</small><b>${TW.num(m.trades || 0)}</b></div>
+      <div class="metric"><small>累计迁徙人数</small><b>${TW.num(m.migrations || 0)}</b></div>
+      <div class="metric"><small>行动成功 / 失败</small><b>${TW.num(m.actionsSucceeded || 0)} / ${TW.num(m.actionsFailed || 0)} <em>${successRate}%</em></b></div>
       <div class="metric"><small>关系变化次数</small><b>${TW.num(m.relationChanges || 0)}</b></div>
       <div class="metric"><small>危机发生 / 解除</small><b>${TW.num(m.crisesStarted || 0)} / ${TW.num(m.crisesResolved || 0)}</b></div>
       <div class="metric"><small>有效事件（不含账本）</small><b>${TW.num(m.effectiveEvents || 0)}</b></div>
+      <div class="metric"><small>累计未满足需求</small><b>${TW.num(Object.values(m.unmet || {}).reduce((a, b) => a + b, 0))}</b></div>
     </div>
-    <h3>资源收支与未满足需求（累计）</h3>${resourceRows}
-    <h3>异常诊断</h3>${diagnostics()}`;
+    <h5>资源收支与未满足需求（累计）</h5>
+    ${["grain", "water", "charcoal", "horse"].map(res => {
+      const prod = m.produced?.[res] ?? 0, cons = m.consumed?.[res] ?? 0, spoil = m.spoiled?.[res] ?? 0, unmet = m.unmet?.[res] ?? 0;
+      const price = m.prices?.[res];
+      return `<div class="kv-row res-kv"><span>${esc(TW.resourceName(res))}</span><span>累计产 ${TW.num(prod)}</span><span>耗 ${TW.num(cons)}</span><span>损 ${TW.num(spoil)}</span><span>未满足 <b class="${unmet > 0 ? "neg" : ""}">${TW.num(unmet)}</b></span>${price ? `<span>价格指数 ${TW.pct(price, 0)}</span>` : ""}</div>`;
+    }).join("")}
+    <h5>异常诊断</h5>${diagnostics()}`;
   }
 
   function diagnostics() {
@@ -172,95 +168,146 @@
 
   function cityTable() {
     const cities = S.data.cities || [];
-    if (!cities.length) return `<p>暂无城市数据。</p>`;
-    return `<table class="data-table"><thead><tr>
+    if (!cities.length) return `<p class="muted">暂无城市数据。</p>`;
+    return `<div class="table-wrap"><table class="data-table"><thead><tr>
       <th>城市</th><th>状态</th><th>人口</th><th>稳定度</th><th>粮 / 水</th><th>日产量 / 消耗</th><th>预测</th></tr></thead><tbody>
       ${list(cities, c => {
         const g = c.forecast?.grain || {}, w = c.forecast?.water || {};
         return `<tr>
-          <td>${TW.jump(c.entityId)}</td>
-          <td><span class="tag ${TW.crisisClass(c.crisisLevel)}">${esc(c.status === "abandoned" ? "城市废弃" : c.status === "declining" ? "城市衰败" : (c.crisisName || "正常"))}</span></td>
+          <td><button class="link" data-city-open="${esc(c.entityId)}">${esc(c.name)} ↗</button></td>
+          <td>${TW.cityTag(c.entityId)}</td>
           <td>${TW.num(c.population)} <small>初 ${TW.num(c.initialPopulation)}</small></td>
           <td>${TW.pct(c.stabilityBp, 0)}</td>
           <td>${TW.num(g.current)} / ${TW.num(w.current)}</td>
           <td>粮 ${TW.num(g.dailyProduction)} / ${TW.num(g.dailyConsumption)}　水 ${TW.num(w.dailyProduction)} / ${TW.num(w.dailyConsumption)}</td>
           <td>粮 ${esc(g.risk || "—")}${g.daysLeft !== null && g.daysLeft !== undefined ? `（${g.daysLeft} 日）` : ""}　水 ${esc(w.risk || "—")}${w.daysLeft !== null && w.daysLeft !== undefined ? `（${w.daysLeft} 日）` : ""}</td>
         </tr>`;
-      })}</tbody></table>`;
+      })}</tbody></table></div>`;
   }
 
   function activeActions() {
     const rows = S.data.activeActions || [];
-    return list(rows, a => `<div class="row">
-      <span>${TW.jump(a.actorId)} · ${esc(TW.actions[a.kind] || a.kind)} → ${a.targetId ? TW.jump(a.targetId) : "未记录"}</span>
-      <progress max="100" value="${a.progressBp}"></progress>
-      <small>第 ${a.startedTick} → ${a.dueTick} 日 · ${a.progressBp}%</small></div>`) || `<p>当前没有进行中的长行动。</p>`;
+    if (!rows.length) return `<p class="muted">当前没有进行中的长行动。</p>`;
+    return list(rows, a => `<div class="active-row">
+      <div class="ar-top"><button class="link" data-person="${esc(a.actorId)}">${TW.nameOf(a.actorId)}</button><b>${esc(TW.actions[a.kind] || a.kind)}</b><small>${a.targetId ? TW.jump(a.targetId) : "未记录"} · 第 ${a.startedTick} → ${a.dueTick} 日</small></div>
+      <span class="mini-progress"><i data-v="${a.progressBp}"></i></span>
+      <small>${a.progressBp}%</small></div>`);
   }
 
   function runFeedback() {
     const r = S.lastRun;
-    if (!r) return `<p>使用底部时间轴单步或批量推进；推进后会在这里显示变化摘要。</p>`;
+    if (!r) return `<p class="muted">使用底部时间栏或上方按钮推进时间；推进后会在这里显示结果摘要。</p>`;
     const counts = {};
     for (const e of S.runEvents) {
       if (e.class === "Ledger" && e.kind !== "DailySettled") continue;
       if (e.kind === "DailySettled") continue;
       counts[e.kind] = (counts[e.kind] || 0) + 1;
     }
-    const kindSummary = list(Object.entries(counts), ([kind, n]) =>
-      `<span class="pill">${esc(TW.kinds[kind] || kind)} ×${n}</span>`);
-    const proposals = list(S.newProposals.slice(0, 10), p =>
-      `<div class="row"><span>${TW.nameOf(p.actorId)} · ${esc(TW.actions[p.kind] || p.kind)} → ${TW.nameOf(p.targetId)}</span>
-        <small class="${p.status === "executed" ? "live" : "warn"}">${esc(TW.statusName[p.status] || p.status)} ${esc(TW.reasons[p.reason] || p.reason || "")}</small></div>`);
+    const kindSummary = list(Object.entries(counts), ([kind, n]) => `<span class="pill">${esc(TW.kinds[kind] || kind)} ×${n}</span>`);
     return `<div class="run-summary">
-      <p>推进时间　第 ${r.fromTick} → ${r.toTick} 日　·　事件 #${r.fromSeq} → #${r.toSeq}</p>
-      <p>执行行动 ${r.executed}　·　拒绝行动 ${r.rejected}　·　${r.degraded ? "发生决策降级" : "未发生决策降级"}</p>
-      <small>${esc(r.runId)}</small>
-      <div class="pills">${kindSummary || "本次未新增非账本事件"}</div>
-    </div>
-    <h3>执行与拒绝的行动</h3>${proposals || `<p>本次推进没有新增提案记录。</p>`}
-    <h3>重要事件跳转</h3>${list(S.runEvents.filter(TW.major).slice(0, 8), TW.entry) || `<p>本次无重大事件。</p>`}`;
+      <div class="rs-nums">
+        <div><small>推进区间</small><b>第 ${r.fromTick} → ${r.toTick} 日</b></div>
+        <div><small>执行行动</small><b class="pos">${r.executed}</b></div>
+        <div><small>拒绝行动</small><b class="${r.rejected ? "neg" : ""}">${r.rejected}</b></div>
+        <div><small>决策降级</small><b>${r.degraded ? "发生" : "未发生"}</b></div>
+      </div>
+      <div class="pills">${kindSummary || `<span class="muted">本次未新增非账本事件</span>`}</div>
+    </div>`;
+  }
+
+  function recentProposals() {
+    const rows = S.proposals.slice(0, 30);
+    if (!rows.length) return `<p class="muted">暂无提案记录。</p>`;
+    return `<div class="prop-list">${rows.map(p => `<div class="prop-row">
+      <span class="pr-who">${TW.jump(p.actorId)} <b>${esc(TW.actions[p.kind] || p.kind)}</b> → ${esc(TW.nameOf(p.targetId))}</span>
+      <small class="${p.status === "executed" ? "pos" : p.status === "rejected" ? "neg" : ""}">${p.issuer === "author" ? "作者 · " : p.issuer === "agent" ? "模型 · " : p.issuer === "character" ? "人物 · " : ""}${esc(TW.statusName[p.status] || p.status)} ${esc(TW.reasons[p.reason] || p.reason || "")}</small>
+    </div>`).join("")}</div>`;
+  }
+
+  function deltaPanel() {
+    const d = S.delta;
+    if (!d || !d.items.length) return `<p class="muted">尚未检测到跨日变化。推进 1 日后，这里会列出城市资源、危机、人口、关系与行动的前后对比。</p>`;
+    return `<div class="delta-summary">第 ${d.fromTick} → ${d.toTick} 日共 <b>${d.items.length}</b> 项变化</div>
+      <div class="delta-list">${d.items.map(TW.deltaItemHtml).join("")}</div>`;
   }
 
   TW.consoleView = function consoleView() {
     const d = S.draft;
-    return `<article><div class="banner"><small>世界控制台　/　${esc(S.data.world.status)} · #${S.data.world.headSeq}</small>
-      <h1>第 ${S.data.world.tickNo} 日</h1>
-      <p>自动推进由前端按间隔调用单步 API 实现，暂停不会撤回已发出的请求。所有数字均来自真实模拟结果。</p></div>
-      <h2>世界运行总览<a href="#timeline">追溯事件 ↗</a></h2>
-      ${metricCards()}
-      <h2>模拟结果（最近一次推进）</h2>${runFeedback()}
-      <h3>城市运行状态</h3>${cityTable()}
-      <h3>进行中的长行动</h3>${activeActions()}
-      <h3>库存变化（本次会话）</h3>${list(S.changes, c => `<div class="row">${TW.jump(c.entityId)} ${esc(TW.resourceName(c.resourceKey))}
-        <span class="${c.amount < c.old ? "warn" : "live"}">${c.old} → ${c.amount} ${esc(c.unit || "")}</span></div>`) || `<p>暂无本次会话中的库存变化。</p>`}
-      <h3>危机变化</h3>
-      <p>新增危机　${list(S.crisis?.added || [], TW.jump) || "无"}　　危机解除　${list(S.crisis?.resolved || [], TW.jump) || "无"}</p>
-      <p>危机升级　${list(S.crisis?.worsened || [], TW.jump) || "无"}　　危机缓解　${list(S.crisis?.eased || [], TW.jump) || "无"}　　城市废弃　${list(S.crisis?.abandoned || [], TW.jump) || "无"}</p>
-      <h3>最近提案</h3>${list(S.proposals.slice(0, 24), p => `<div class="row" title="${esc(p.id)}">
-        ${TW.jump(p.actorId)} ${esc(TW.actions[p.kind] || p.kind)} → ${TW.nameOf(p.targetId)}
-        <small>${p.issuer === "author" ? "作者 · " : p.issuer === "agent" ? "模型 · " : ""}${esc(TW.statusName[p.status] || p.status)} ${esc(TW.reasons[p.reason] || p.reason || "")}</small></div>`)}</article>
-      <section class="scroll"><h2>作者干预</h2>
-        <form>
-          <label>行动<select name="kind">${list(Object.entries(TW.actions), ([k, label]) => `<option value="${esc(k)}" ${d.kind === k ? "selected" : ""}>${esc(label)}</option>`)}</select></label>
-          <label>人物<select name="actorId">${list(S.people, p => `<option value="${esc(p.entity.id)}" ${d.actorId === p.entity.id ? "selected" : ""}>${TW.nameOf(p.entity.id)}（${esc(p.profile.role)}）</option>`)}</select></label>
-          <label class="wide">目标<select name="targetId">${targetOptions(d.kind)}</select></label>
-          ${formFields()}
-          ${preview()}
-          <div class="facts-box" id="factsBox"><small>读取人物知识…</small></div>
-          <details class="advanced" ${d.advanced ? "open" : ""}>
-            <summary>高级 JSON 编辑（默认折叠）</summary>
-            <label>参数 args JSON<textarea name="args" rows="2">${esc(d.argsJSON || "")}</textarea></label>
-            <label>事实 facts JSON<textarea name="factsJson" rows="2">${esc(d.factsJSON || "")}</textarea></label>
-            <small>直接编辑时会覆盖上方表单生成的结构化参数；后端参数结构保持不变。</small>
-          </details>
-          <button class="box">提交提案 · 下一日结算</button>
-        </form>
-        <h3>规则参数与开关</h3>${ruleCards()}
-      </section>`;
+    const t = TW.timeInfo();
+    return `<section class="page console-page" data-scroll="console">
+      <header class="console-hero glass">
+        <div class="ch-left">
+          <span class="eyebrow">SIMULATION CONTROL</span>
+          <h1>世界控制台</h1>
+          <p>观察模拟、推进时间、调整规则，或以作者身份干预人物与世界。所有数字均来自真实模拟结果。</p>
+        </div>
+        <div class="console-status">
+          <div><small>当前 Tick</small><b>第 ${t.tick} 日</b></div>
+          <div><small>世界时间</small><b>第 ${t.year} 年 · ${t.season}季 · 第 ${t.seasonDay} 日</b></div>
+          <div><small>运行状态</small><b class="${S.playing ? "live" : ""}">${S.busy ? "同步中" : S.playing ? "自动推进中" : "已暂停"}</b></div>
+          <div class="cs-actions">
+            <button class="btn-primary" data-action="step" ${S.busy || S.playing ? "disabled" : ""}>推进 1 日</button>
+            <button class="btn-ghost" data-action="batch" ${S.busy || S.playing ? "disabled" : ""}>快进 30 日</button>
+          </div>
+        </div>
+      </header>
+      <div class="console-grid">
+        <div class="col col-main">
+          <section class="panel glass">
+            <div class="panel-title"><h3>最近一次推进</h3><small>${S.lastRun ? esc(S.lastRun.runId) : ""}</small></div>
+            ${runFeedback()}
+          </section>
+          <section class="panel glass">
+            <div class="panel-title"><h3>最近变化</h3><small>前后快照对比 + 新增事件</small></div>
+            ${deltaPanel()}
+          </section>
+          <section class="panel glass">
+            <div class="panel-title"><h3>世界运行总览</h3></div>
+            ${metricCards()}
+          </section>
+          <section class="panel glass">
+            <div class="panel-title"><h3>城市运行状态</h3></div>
+            ${cityTable()}
+          </section>
+          <section class="panel glass">
+            <div class="panel-title"><h3>进行中的长行动</h3></div>
+            ${activeActions()}
+          </section>
+          <section class="panel glass">
+            <div class="panel-title"><h3>提案记录</h3><small>最近 30 条</small></div>
+            ${recentProposals()}
+          </section>
+        </div>
+        <div class="col col-side">
+          <section class="panel glass" id="intervenePanel">
+            <div class="panel-title"><h3>作者干预</h3><small>提交后于下一日结算时校验执行</small></div>
+            <form class="intervene-form" autocomplete="off">
+              <label>行动类型<select name="kind">${list(Object.entries(TW.actions), ([k, label]) => `<option value="${esc(k)}" ${d.kind === k ? "selected" : ""}>${esc(label)}</option>`)}</select></label>
+              <label>执行人物<select name="actorId">${list(S.people, p => `<option value="${esc(p.entity.id)}" ${d.actorId === p.entity.id ? "selected" : ""}>${TW.rawName(p.entity.id)}（${esc(p.profile.role)}）</option>`)}</select></label>
+              <label class="wide">行动目标<select name="targetId">${targetOptions(d.kind)}</select></label>
+              ${formFields()}
+              ${preview()}
+              <div class="facts-box wide" id="factsBox"><small>读取人物知识…</small></div>
+              <details class="advanced wide" ${d.advanced ? "open" : ""}>
+                <summary>高级 JSON 编辑（默认折叠）</summary>
+                <label>参数 args JSON<textarea name="args" rows="2">${esc(d.argsJSON || "")}</textarea></label>
+                <label>事实 facts JSON<textarea name="factsJson" rows="2">${esc(d.factsJSON || "")}</textarea></label>
+                <small>直接编辑时会覆盖上方表单生成的结构化参数；后端参数结构保持不变。</small>
+              </details>
+              <button class="btn-primary wide" type="submit">提交提案 · 下一日结算</button>
+            </form>
+          </section>
+          <section class="panel glass">
+            <div class="panel-title"><h3>规则参数与开关</h3><small>后端仅支持启停，参数只读</small></div>
+            <div class="rule-list">${ruleCards()}</div>
+          </section>
+        </div>
+      </div>
+    </section>`;
   };
 
   TW.bindForm = function bindForm() {
-    const form = $("form");
+    const form = $(".intervene-form");
     if (!form) return;
     const sync = () => {
       const d = S.draft;
@@ -276,8 +323,8 @@
       if (!box) return;
       const known = (knowledge || []).filter(k => !k.revokedTick && k.knownTick <= (S.data?.world.tickNo ?? 0));
       const required = { RequestAid: "gray_port_surplus", Investigate: "granary_gap", Trade: "north_needs_horses" }[S.draft.kind];
-      box.innerHTML = `<small>事实引用（后端会校验人物是否确实知道${required ? `；本行动通常需要 ${esc(required)}` : ""}）</small>
-        ${list(known, k => `<label class="fact-check"><input type="checkbox" name="facts" value="${esc(k.factKey)}" ${S.draft.facts.includes(k.factKey) ? "checked" : ""}>${esc(k.claim)} <small>${esc(TW.knowledgeClass[k.class] || k.class)}</small></label>`) || `<small>该人物暂无可用知识记录。</small>`}`;
+      box.innerHTML = `<small class="facts-title">事实引用（后端会校验人物是否确实知道${required ? `；本行动通常需要 ${esc(required)}` : ""}）</small>
+        ${list(known, k => `<label class="fact-check"><input type="checkbox" name="facts" value="${esc(k.factKey)}" ${S.draft.facts.includes(k.factKey) ? "checked" : ""}><span>${esc(k.claim)} <small>${esc(TW.knowledgeClass[k.class] || k.class)}</small></span></label>`) || `<small class="muted">该人物暂无可用知识记录。</small>`}`;
     };
     const loadFacts = async () => {
       const id = S.draft.actorId;

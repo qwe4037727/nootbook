@@ -3,37 +3,38 @@
   const TW = window.TW, $ = TW.$, esc = TW.esc, list = TW.list, api = TW.api;
 
   const capital = "city_ash_capital", port = "city_gray_port", fort = "city_wasteland_fort";
-
-  // 示意坐标只用于视觉锚点，不代表真实地理位置。
-  const coords = { [capital]: [52, 48], [port]: [14, 68], [fort]: [85, 28] };
-  const layout = {
-    char_han_jin: [32, 29], char_su_he: [10, 29], char_luo_sha: [12, 77],
-    char_tuoba: [86, 29], char_zhu_shuang: [87, 77],
-    [capital]: [50, 52], [port]: [50, 80], [fort]: [69, 80],
-    fac_royal_court: [68, 55], fac_caravan_league: [31, 77],
-    fac_northern_warlords: [63, 29], fac_ash_church: [87, 55]
-  };
-  TW.coords = coords;
-  TW.layout = layout;
   TW.capital = capital;
   TW.port = port;
   TW.fort = fort;
 
+  // 世界地图视觉锚点（百分比坐标，对应 map-ash-kingdom.jpg）。为示意位置，不代表真实测绘坐标。
+  TW.geo = {
+    map: { w: 2240, h: 1280 },
+    cities: { [capital]: [47, 48.5], [port]: [22, 73.5], [fort]: [83.5, 20.5] },
+    factions: { fac_royal_court: [53.5, 62], fac_caravan_league: [10.5, 63], fac_northern_warlords: [93, 31], fac_ash_church: [79, 60] },
+    people: {
+      char_han_jin: [48.2, 45.5], char_su_he: [45.5, 45.6], char_zhu_shuang: [49.3, 46.2],
+      char_luo_sha: [23.2, 70.4], char_tuoba: [82.2, 18.2]
+    }
+  };
+
   TW.S = {
     data: null, entities: [], relations: [], rules: [], people: [], proposals: [],
-    events: [], lastRun: null, changes: [], runEvents: [],
-    route: "world", person: "char_han_jin", focus: capital, selected: 0, located: 0,
-    layers: { 城市: true, 人物: true, 商路: true, 势力: true, 事件: true, 资源危机: true, 迁徙: true },
+    events: [], lastRun: null, changes: [], runEvents: [], newProposals: [], crisis: null,
+    route: "world", person: "char_han_jin", focus: capital, settlement: capital,
+    overviewCity: "", atlasSel: capital, atlasEvent: 0, relSelected: "", selected: 0,
+    layers: { terrain: true, cities: true, factions: true, trade: true, events: true, people: true },
     camera: { x: 0, y: 0, z: 1 }, speed: 1, playing: false, busy: false,
     timer: null, notice: null, missing: false,
-    feedOpen: {}, feedExpanded: false, relSelected: "", knowledgeCache: {},
-    recentMajor: [], tickChanged: false,
+    delta: null, deltaDismissed: false, socialCache: null,
+    recentMajor: [], tickChanged: false, eventsTruncated: false, scrollChron: false, resetDock: false,
+    chron: { mode: "major", char: "", city: "", kind: "", q: "", page: 0, day: "" },
+    personTab: "overview", personData: {}, knowledgeCache: {},
     draft: {
       kind: "OpenGranary", actorId: "char_han_jin", targetId: capital,
       amount: "50", subject: "granary", giveResource: "horse", giveAmount: "10",
       takeResource: "grain", takeAmount: "30", facts: [], advanced: false
-    },
-    tf: { mode: "major", char: "", city: "", kind: "", q: "", page: 0 }
+    }
   };
   const S = TW.S;
 
@@ -41,11 +42,14 @@
     clearTimeout(S.notice);
     const node = $("#status");
     if (!node) return;
+    if (!message) { node.textContent = ""; node.className = "toast"; return; }
     node.textContent = message;
-    node.className = error ? "warn" : "";
-    if (!error && message) S.notice = setTimeout(() => { node.textContent = ""; }, 5000);
+    node.className = error ? "toast error show" : "toast show";
+    clearTimeout(S.noticeTimer);
+    S.noticeTimer = setTimeout(() => { node.className = "toast"; }, 4200);
   };
 
+  // ---------- 实体与派生查询 ----------
   TW.entityOf = id => S.entities.find(x => x.id === id);
   TW.rawName = id => TW.entityOf(id)?.name || TW.cityOf(id)?.name || id || "未记录";
   TW.nameOf = id => esc(TW.rawName(id));
@@ -54,7 +58,8 @@
   TW.cityOf = id => (S.data?.cities || []).find(c => c.entityId === id);
   TW.forecastOf = id => TW.cityOf(id)?.forecast || {};
   TW.activeActionsOf = id => (S.data?.activeActions || []).filter(a => a.actorId === id);
-  TW.charStateOf = id => S.people.find(p => p.entity.id === id)?.state || null;
+  TW.charStateOf = id => (S.people.find(p => p.entity.id === id)?.state) || null;
+  TW.personOf = id => S.people.find(p => p.entity.id === id) || null;
   TW.residentsOf = id => S.people.filter(p => (p.state?.locationId || p.entity.locationId) === id);
   TW.relatedOf = id => S.relations.filter(r => r.srcId === id || r.dstId === id);
   TW.stocksOf = id => {
@@ -66,24 +71,7 @@
   TW.grainOf = id => TW.stockOf(id, "grain");
   TW.waterOf = id => TW.stockOf(id, "water");
 
-  // 城市状态直接取自后端持续演化的城市状态与预测，不再由前端自行推断。
-  TW.low = function low(id) {
-    const city = TW.cityOf(id);
-    if (city) {
-      const f = city.forecast?.grain;
-      return city.crisisLevel >= 1 || city.status !== "active" || (f && ["耗尽", "短缺", "紧张"].includes(f.risk));
-    }
-    const rule = TW.ruleByOpcode("LOW_STOCK_ALERT");
-    if (!rule?.enabled) return false;
-    const threshold = Number(rule.config?.threshold ?? 100);
-    const amount = TW.grainOf(id)?.amount;
-    return amount !== undefined && amount < threshold;
-  };
-  TW.exhausted = (id, key) => {
-    const stock = TW.stockOf(id, key);
-    return stock !== undefined && stock.amount <= 0;
-  };
-
+  // 城市状态直接取自后端持续演化的城市状态与预测。
   TW.cityStates = function cityStates(id) {
     const states = [];
     const city = TW.cityOf(id);
@@ -99,48 +87,44 @@
       if (!states.length) states.push({ key: "calm", label: "正常" });
       return states;
     }
-    if (TW.exhausted(id, "grain")) states.push({ key: "empty", label: "粮食耗尽" });
-    else if (TW.low(id)) states.push({ key: "danger", label: "粮食紧张" });
-    if (TW.exhausted(id, "water")) states.push({ key: "dry", label: "水量为 0" });
-    return states;
-  };
-  TW.cityDanger = id => {
-    const city = TW.cityOf(id);
-    if (city) return city.crisisLevel >= 2 || city.status !== "active";
-    return TW.cityStates(id).some(s => ["danger", "empty", "dry"].includes(s.key));
+    const g = TW.grainOf(id);
+    if (g && g.amount <= 0) states.push({ key: "empty", label: "粮食耗尽" });
+    return states.length ? states : [{ key: "calm", label: "正常" }];
   };
 
-  // 后端已有容量参数；前端展示仍以“初始库存”做参考进度条，并标注上限来自预测数据。
-  TW.initialOf = function initialOf(id, resource) {
+  TW.cityTone = function cityTone(id) {
     const city = TW.cityOf(id);
-    if (city) {
-      const event = S.events.findLast(e => e.kind === "ResourceChanged" &&
-        e.payload?.entityId === id && e.payload?.resourceKey === resource && e.payload?.before !== undefined);
-      return event ? Number(event.payload.before) : null;
-    }
-    const event = S.events.findLast(e => e.kind === "ResourceChanged" &&
-      e.payload?.entityId === id && e.payload?.resourceKey === resource &&
-      e.payload.before !== undefined);
-    return event ? Number(event.payload.before) : null;
+    if (!city) return "calm";
+    if (city.status === "abandoned" || city.crisisLevel >= 7) return "abandon";
+    if (city.status === "declining" || city.crisisLevel >= 4) return "danger";
+    if (city.crisisLevel >= 2) return "shortage";
+    if (city.crisisLevel >= 1) return "tense";
+    const g = city.forecast?.grain;
+    if (g && ["耗尽", "短缺"].includes(g.risk)) return "tense";
+    return "calm";
   };
-  TW.noCapacityData = "进度条仅对照初始库存，不代表容量上限";
+  TW.cityDanger = id => ["abandon", "danger", "shortage"].includes(TW.cityTone(id));
 
+  // 事件辅助
   TW.eventTarget = e => e?.payload?.entityId || e?.payload?.targetId || e?.payload?.cityId || e?.payload?.to || "";
-  TW.bySeq = n => S.events.find(e => e.seq === n);
-  // 只使用事件自带的 causeSeq 字段；时间相邻不作为因果依据。
+  TW.bySeq = n => S.events.find(e => e.seq === Number(n));
   TW.causeOf = e => {
     const seq = Number(e?.causeSeq || e?.payload?.causeSeq || 0);
     return seq ? TW.bySeq(seq) : null;
   };
-  TW.effectsOf = e => S.events.filter(x => Number(x.causeSeq || x.payload?.causeSeq || 0) === e.seq);
+  TW.effectsOf = e => S.events.filter(x => Number(x.causeSeq || x.payload?.causeSeq || 0) === e.seq || (e.seq && (x.causeSeqs || []).includes(e.seq)));
   TW.major = e => {
     if (!e || e.class === "Ledger") return false;
-    if (["DailySettled", "ActionRejected", "AgentDegraded"].includes(e.kind)) return false;
+    if (["DailySettled", "ActionRejected", "AgentDegraded", "ResourceChanged"].includes(e.kind)) return false;
     if (e.kind === "FoodShortageAlert" && e.payload?.severity === "milestone") return false;
+    if (e.kind === "GoalUpdated" && e.payload?.status === "active") return false;
     return true;
   };
+  TW.isLedger = e => e?.class === "Ledger";
+  TW.recentMajorEvents = (n = 4) => S.events.filter(TW.major).slice(0, n);
 
   TW.summaryOf = function summaryOf(e) {
+    if (!e) return "";
     if (e.kind === "ActionRejected") {
       const kind = TW.actions[e.payload?.kind] || e.payload?.kind || "行动";
       return esc(`${TW.rawName(e.actorId)} · ${kind}受阻 · ${TW.reasons[e.payload?.reason] || e.payload?.reason || "原因未记录"}`);
@@ -149,25 +133,22 @@
   };
   TW.entry = function entry(e) {
     if (!e) return "";
-    const alert = e.kind === "FoodShortageAlert" || e.kind === "CityDeclining" || e.kind === "CivilizationEnded";
-    // V2.2：事件自带参与者与因果链字段，展示层直接呈现，不做推断。
+    const alert = ["FoodShortageAlert", "CityDeclining", "CivilizationEnded"].includes(e.kind);
     const participants = (e.participants || []).filter(p => p && p !== e.actorId);
-    const extra = participants.length ? `　·　参与 ${esc(participants.map(TW.nameOf).join("、"))}` : "";
-    const causes = (e.causeSeqs || []).filter(s => s && s !== e.causeSeq);
-    const causeTag = e.causeSeq ? `　·　起因事件 #${e.causeSeq}` : causes.length ? `　·　起因 ${causes.map(s => "#" + s).join("、")}` : "";
+    const extra = participants.length ? `　·　参与 ${esc(participants.map(TW.rawName).join("、"))}` : "";
+    const causeTag = e.causeSeq ? `　·　起因 #${e.causeSeq}` : "";
     return `<button class="entry ${alert ? "warn-text" : ""} ${e.class === "Ledger" ? "ledger-entry" : ""}" data-event="${e.seq}">
       <small>第 ${e.tickNo} 日　·　${esc(TW.kinds[e.kind] || e.kind)}${e.class === "Ledger" ? " · 账本" : ""}</small>${TW.summaryOf(e)}<small>${extra}${causeTag}</small></button>`;
   };
-  TW.avatar = function avatar(id) {
-    const n = ["char_han_jin", "char_su_he", "char_luo_sha", "char_tuoba", "char_zhu_shuang"].indexOf(id);
-    const index = n < 0 ? 5 : n;
-    return `<i class="face" title="人物示意肖像" data-face="${index % 3 * 50}% ${index >= 3 ? 100 : 0}%"></i>`;
+  TW.avatar = function avatar(id, cls) {
+    return TW.portrait(id, cls);
   };
-  TW.jump = function jump(id) {
+  TW.jump = function jump(id, cls) {
     if (!id) return "未记录";
     const kind = TW.entityOf(id)?.kind || (TW.cityOf(id) ? "city" : "");
-    const attr = kind === "character" ? "person" : "focus";
-    return `<button class="link" data-${attr}="${esc(id)}">${TW.nameOf(id)} ↗</button>`;
+    if (kind === "character") return `<button class="link ${cls || ""}" data-person="${esc(id)}">${TW.nameOf(id)} ↗</button>`;
+    if (kind === "city") return `<button class="link ${cls || ""}" data-city-open="${esc(id)}">${TW.nameOf(id)} ↗</button>`;
+    return `<button class="link ${cls || ""}" data-city-open="${esc(id)}">${TW.nameOf(id)} ↗</button>`;
   };
 
   // 相邻且同类型的事件做展示层聚合；展开后仍是原始记录。
@@ -181,31 +162,45 @@
     return groups.reverse();
   };
 
-  // 自然语言摘要只归纳当前数据，不生成分析、心理或预测。
-  TW.stateSummary = function stateSummary() {
-    if (!S.data) return "尚未读取世界数据。";
-    const env = S.data.environment || {};
+  // 指标：世界时间与季节。yearLength 来自旱灾规则配置（缺省 360）。
+  TW.timeInfo = function timeInfo() {
+    const env = S.data?.environment || {};
+    const tick = S.data?.world?.tickNo || 0;
+    const rule = TW.ruleByOpcode("DROUGHT_EFFECT")?.config || {};
+    const seasonLength = Number(rule.seasonLength || 90);
+    const yearLength = Number(rule.yearLength || seasonLength * 4);
+    const seasonKey = env.season || "spring";
+    const seasonIdx = Math.max(0, TW.seasonOrder.indexOf(seasonKey));
+    const dayOfYear = seasonIdx * seasonLength + Math.max(0, (Number(env.seasonDay || 1) - 1));
+    const year = tick > 0 ? Math.floor((tick - 1) / yearLength) + 1 : 1;
+    return {
+      tick, seasonKey, season: TW.seasons[seasonKey] || seasonKey, seasonDay: env.seasonDay || 0,
+      seasonLength, yearLength, seasonIdx, year, dayOfYear,
+      yearProgress: Math.min(100, Math.max(0, dayOfYear / yearLength * 100)),
+      seasonProgress: Math.min(100, Math.max(0, ((Number(env.seasonDay || 1) - 1) / seasonLength) * 100)),
+      weather: env.weather || "未记录", droughtBp: env.droughtBp || 0, rainfallBp: env.rainfallBp || 0
+    };
+  };
+
+  // 一句话世界摘要（紧凑，只归纳当前数据）。
+  TW.overviewDigest = function overviewDigest() {
+    if (!S.data) return "";
+    const t = TW.timeInfo();
     const cities = S.data.cities || [];
-    const metrics = S.data.metrics || {};
-    const season = TW.seasons[env.season] || env.season || "—";
+    const m = S.data.metrics || {};
+    const crisis = cities.filter(c => c.crisisLevel > 0 || c.status !== "active");
     const parts = [];
-    parts.push(`第 ${S.data.world.tickNo} 日 · ${season}季 · ${env.weather || "天气未记录"}，旱情 ${TW.pct(env.droughtBp || 0, 0)}，降雨 ${TW.pct(env.rainfallBp || 0, 0)}。`);
-    if (cities.length) {
-      parts.push(cities.map(c => `${c.name}${c.status === "abandoned" ? "已废弃" : c.status === "declining" ? "衰败中" : c.crisisLevel > 0 ? "处于" + (c.crisisName || "") : "正常"}（人口 ${TW.num(c.population)}）`).join("、") + "。");
+    parts.push(`第 ${t.tick} 日 · ${t.season}季 · ${t.weather}。`);
+    if (crisis.length) {
+      parts.push(cities.map(c => `${c.name}${c.status === "abandoned" ? "已废弃" : c.status === "declining" ? "衰败中" : c.crisisLevel > 0 ? "处于" + (c.crisisName || "危机") : "安宁"}`).join("，") + "。");
+    } else {
+      parts.push("三城目前运转正常。");
     }
-    const produced = Object.entries(metrics.produced || {}).map(([k, v]) => `${TW.resourceName(k)} ${TW.num(v)}`).join("、");
-    const consumed = Object.entries(metrics.consumed || {}).map(([k, v]) => `${TW.resourceName(k)} ${TW.num(v)}`).join("、");
-    if (produced) parts.push(`累计生产：${produced}；实际消费：${consumed || "无"}。`);
-    const imported = Object.entries(metrics.imported || {}).filter(([, v]) => v > 0).map(([k, v]) => `${TW.resourceName(k)} ${TW.num(v)}`).join("、");
-    const exported = Object.entries(metrics.exported || {}).filter(([, v]) => v > 0).map(([k, v]) => `${TW.resourceName(k)} ${TW.num(v)}`).join("、");
-    if (imported || exported) parts.push(`累计贸易：换入 ${imported || "无"}，换出 ${exported || "无"}（共 ${TW.num(metrics.trades)} 次）。`);
-    const unmet = Object.entries(metrics.unmet || {}).filter(([, v]) => v > 0).map(([k, v]) => `${TW.resourceName(k)} ${TW.num(v)}`).join("、");
-    if (unmet) parts.push(`未满足需求：${unmet}。`);
-    if (S.data.world.status === "ended") parts.push("世界已进入终局：所有城市均已废弃，模拟停止结算。");
+    parts.push(`累计贸易 ${TW.num(m.trades || 0)} 次，迁徙 ${TW.num(m.migrations || 0)} 人，关系变化 ${TW.num(m.relationChanges || 0)} 次。`);
     return parts.join("");
   };
 
-  // 增量读取事件：世界创建时间不变时复用已有前缀，只请求新增序号。
+  // ---------- 加载数据（与 V2.2 相同：增量读取事件） ----------
   async function load() {
     const snapshot = await api("state");
     S.missing = false;
@@ -231,9 +226,9 @@
     S.rules = policy || [];
     S.people = cast || [];
     S.proposals = queue || [];
-    // tail 是按 seq 升序取回的分页；缓存统一按“最新在前”保存。
-    S.events = tail.reverse().concat(history);
-    // 缓存上限，避免超长世界在浏览器中无限累积。
+    // tail 是按 seq 升序取回的分页；缓存统一按"最新在前"保存。
+    const fresh = tail.reverse();
+    S.events = fresh.concat(history);
     S.eventsTruncated = false;
     if (S.events.length > 5000) {
       S.events = S.events.slice(0, 5000);
@@ -241,7 +236,7 @@
     }
     S.tickChanged = !!previous && previous.world.tickNo !== snapshot.world.tickNo;
     if (previous && previous.world.headSeq < snapshot.world.headSeq) {
-      S.runEvents = S.events.filter(e => e.seq > previous.world.headSeq);
+      S.runEvents = fresh.filter(e => e.seq > previous.world.headSeq).sort((a, b) => b.seq - a.seq);
       S.newProposals = S.proposals.filter(p => !previousProposals.some(x => x.id === p.id));
       S.recentMajor = S.runEvents.filter(TW.major).map(e => TW.eventTarget(e)).filter(Boolean);
     } else if (!previous) {
@@ -254,30 +249,83 @@
         ...s,
         old: previous.stocks.find(t => t.entityId === s.entityId && t.resourceKey === s.resourceKey)?.amount
       })).filter(s => s.old !== undefined && s.old !== s.amount);
-      // 危机变化直接比较前后两次后端城市状态
-      const prevCities = previous.cities || [];
-      const nowCities = snapshot.cities || [];
-      S.crisis = {
-        added: nowCities.filter(c => c.crisisLevel > 0 && (prevCities.find(p => p.entityId === c.entityId)?.crisisLevel ?? 0) === 0).map(c => c.entityId),
-        resolved: prevCities.filter(p => (p.crisisLevel || 0) > 0 && (nowCities.find(c => c.entityId === p.entityId)?.crisisLevel ?? 0) === 0).map(p => p.entityId),
-        worsened: nowCities.filter(c => { const p = prevCities.find(x => x.entityId === c.entityId); return p && c.crisisLevel > p.crisisLevel; }).map(c => c.entityId),
-        eased: nowCities.filter(c => { const p = prevCities.find(x => x.entityId === c.entityId); return p && c.crisisLevel > 0 && c.crisisLevel < p.crisisLevel; }).map(c => c.entityId),
-        abandoned: nowCities.filter(c => c.status === "abandoned" && (prevCities.find(p => p.entityId === c.entityId)?.status ?? "") !== "abandoned").map(c => c.entityId),
-        current: nowCities.filter(c => c.crisisLevel > 0).map(c => c.entityId)
-      };
+      S.delta = buildDelta(previous, snapshot, S.runEvents);
+      S.deltaDismissed = false;
+      S.personData = {};
       S.knowledgeCache = {};
+      S.socialCache = null;
+    } else if (!previous) {
+      S.changes = [];
+      S.delta = null;
     }
   }
   TW.load = load;
 
+  // 对比前后快照 + 新事件，生成"世界变化"条目。
+  function buildDelta(previous, snapshot, newEvents) {
+    const items = [];
+    const prevCities = previous.cities || [];
+    for (const c of snapshot.cities || []) {
+      const p = prevCities.find(x => x.entityId === c.entityId);
+      if (!p) continue;
+      if (p.status !== c.status) {
+        items.push({ type: "status", city: c.entityId, from: p.status, to: c.status, tone: c.status === "active" ? "good" : "bad" });
+      }
+      if (p.crisisLevel !== c.crisisLevel) {
+        const up = c.crisisLevel > p.crisisLevel;
+        items.push({
+          type: "crisis", city: c.entityId, from: p.crisisLevel, to: c.crisisLevel,
+          label: c.crisisName || TW.crisisLevels[c.crisisLevel] || "危机",
+          fromLabel: p.crisisName || TW.crisisLevels[p.crisisLevel] || "正常",
+          tone: up ? "bad" : "good", event: newEvents.find(e => ["FoodShortageAlert", "CrisisRelieved"].includes(e.kind) && (e.payload?.entityId === c.entityId || TW.eventTarget(e) === c.entityId))
+        });
+      }
+      if (p.population !== c.population) {
+        items.push({ type: "pop", city: c.entityId, from: p.population, to: c.population, tone: c.population >= p.population ? "good" : "bad" });
+      }
+      for (const res of ["grain", "water", "charcoal", "horse"]) {
+        const a = p.stocks?.find(s => s.resourceKey === res);
+        const b = c.stocks?.find(s => s.resourceKey === res);
+        if (a && b && a.amount !== b.amount) {
+          items.push({ type: "res", city: c.entityId, res, from: a.amount, to: b.amount, tone: b.amount >= a.amount ? "good" : "warn" });
+        }
+      }
+    }
+    const rel = (newEvents || []).filter(e => e.kind === "RelationChanged").slice(0, 12).map(e => {
+      const p = e.payload || {};
+      return {
+        type: "rel", seq: e.seq, srcId: p.srcId, dstId: p.dstId, kind: p.kind,
+        from: p.before, to: p.after, delta: p.delta, reason: p.reason || "", tone: (p.delta ?? 0) >= 0 ? "good" : "bad"
+      };
+    });
+    const actions = (newEvents || []).filter(e => ["ActionStarted", "ActionCompleted", "ActionRejected", "SocialInteractionOccurred", "TradeExecuted", "GranaryOpened", "FactionAid", "AidRequested"].includes(e.kind)).slice(0, 8).map(e => {
+      const p = e.payload || {};
+      return {
+        type: "action", seq: e.seq, kind: e.kind, actorId: e.actorId, actionKind: p.kind || e.kind,
+        targetId: p.targetId || TW.eventTarget(e) || "", summary: e.summary || "", tone: e.kind === "ActionRejected" ? "bad" : "good"
+      };
+    });
+    const ordered = [
+      ...items.filter(i => i.type === "status" || i.type === "crisis"),
+      ...items.filter(i => i.type === "pop"),
+      ...rel,
+      ...actions,
+      ...items.filter(i => i.type === "res"),
+    ];
+    return { fromTick: previous.world.tickNo, toTick: snapshot.world.tickNo, items: ordered };
+  }
+
   // 保留滚动位置与输入焦点，避免自动推进时打断操作。
   TW.preserve = function preserve(fn) {
-    const scrolls = Array.from(document.querySelectorAll("main > *"), el => el.scrollTop);
+    const scrolls = {};
+    TW.$$("[data-scroll]").forEach(el => { scrolls[el.dataset.scroll] = el.scrollTop; });
     const field = document.activeElement;
     const info = field && field.name && field.type !== "checkbox"
       ? { name: field.name, start: field.selectionStart, end: field.selectionEnd } : null;
     fn();
-    TW.$$("main > *").forEach((el, i) => { el.scrollTop = scrolls[i] || 0; });
+    TW.$$("[data-scroll]").forEach(el => {
+      if (scrolls[el.dataset.scroll] !== undefined) el.scrollTop = scrolls[el.dataset.scroll];
+    });
     if (info) {
       const replacement = $(`[name="${CSS.escape(info.name)}"]`);
       if (replacement) {
@@ -311,7 +359,7 @@
     clearTimeout(S.timer);
     S.timer = null;
     S.busy = true;
-    TW.controls();
+    TW.renderTimebar();
     TW.notify("");
     try {
       const message = await command?.();
@@ -331,8 +379,6 @@
   TW.run = function run(count) {
     return TW.update(async () => {
       S.lastRun = await api("runs", { mode: count === 1 ? "step" : "batch", count });
-      S.selected = 0;
-      S.located = 0;
       return S.playing ? "" :
         `第 ${S.lastRun.fromTick} → ${S.lastRun.toTick} 日 · 执行 ${S.lastRun.executed} · 拒绝 ${S.lastRun.rejected}${S.lastRun.degraded ? " · 决策降级" : ""}`;
     });
@@ -343,26 +389,23 @@
     else location.hash = page;
   };
 
-  // 把 data-position / data-face 转成样式，避免后端 CSP 拦截 HTML style 属性。
+  // 把 data-portrait / data-x / data-y / data-v 转成样式，避免 CSP 拦截 HTML style 属性。
   TW.decorate = function decorate() {
-    TW.$$("main [data-position]").forEach(el => {
-      const [x, y] = el.dataset.position.split(",");
-      el.style.left = x + "%";
-      el.style.top = y + "%";
+    TW.$$("[data-portrait]").forEach(el => { el.style.backgroundPosition = el.dataset.portrait; });
+    TW.$$("[data-x]").forEach(el => {
+      el.style.left = el.dataset.x + "%";
+      el.style.top = el.dataset.y + "%";
     });
-    TW.$$("main [data-face]").forEach(el => { el.style.backgroundPosition = el.dataset.face; });
-    TW.$$("main .mote").forEach((el, i) => {
-      el.style.setProperty("--x", ((i * 37 + 13) % 97) + "%");
-      el.style.setProperty("--y", ((i * 53 + 21) % 89) + "%");
-      el.style.setProperty("--delay", (i * 1.7).toFixed(1) + "s");
+    TW.$$("[data-v]").forEach(el => {
+      el.style.setProperty("--v", el.dataset.v + "%");
     });
-    if (S.recentMajor.length && S.tickChanged) {
-      S.recentMajor.forEach(id => {
-        const marker = $(`.marker[data-city="${CSS.escape(id)}"]`);
-        if (marker) marker.classList.add("flash");
-      });
-      setTimeout(() => TW.$$(".marker.flash").forEach(el => el.classList.remove("flash")), 7000);
-      S.recentMajor = [];
-    }
+    TW.$$("[data-cv]").forEach(el => {
+      // 圆环进度：--cv 0..100
+      el.style.setProperty("--cv", el.dataset.cv);
+    });
+    TW.$$("[data-color]").forEach(el => {
+      el.style.setProperty("--fc", el.dataset.color);
+      el.style.setProperty("--tc", el.dataset.color);
+    });
   };
 })();

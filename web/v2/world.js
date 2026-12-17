@@ -1,150 +1,130 @@
 (function () {
   "use strict";
-  const TW = window.TW, S = TW.S, $ = TW.$, esc = TW.esc, list = TW.list;
+  const TW = window.TW, S = TW.S, esc = TW.esc, list = TW.list;
 
-  function forecastLine(id, key) {
-    const f = TW.forecastOf(id)[key];
-    if (!f) return "";
-    const days = f.daysLeft === null || f.daysLeft === undefined ? "可覆盖" : `${f.daysLeft} 日`;
-    return `<span class="forecast ${TW.forecastRiskClass(f.risk)}" title="${esc(f.basis || "")}">${esc(f.risk)}${f.net < 0 ? ` · 剩 ${esc(days)}` : ""}</span>`;
+  function compassHtml() {
+    return `<div class="compass" aria-hidden="true">
+      <svg viewBox="0 0 100 100">
+        <circle cx="50" cy="50" r="36" fill="none" stroke="currentColor" stroke-width=".8" opacity=".5"/>
+        <circle cx="50" cy="50" r="28" fill="none" stroke="currentColor" stroke-width=".5" opacity=".35"/>
+        <path d="M50 10 L56 46 L50 50 L44 46 Z" fill="currentColor" opacity=".85"/>
+        <path d="M50 90 L56 54 L50 50 L44 54 Z" fill="currentColor" opacity=".35"/>
+        <path d="M90 50 L54 56 L50 50 L54 44 Z" fill="currentColor" opacity=".45"/>
+        <path d="M10 50 L46 56 L50 50 L46 44 Z" fill="currentColor" opacity=".45"/>
+        <text x="50" y="24" text-anchor="middle">N</text>
+      </svg>
+    </div>`;
   }
-  TW.forecastLine = forecastLine;
 
-  TW.markers = function markers(map) {
-    return list(TW.ofKind("city"), ({ id, attrs }) => {
-      const city = TW.cityOf(id);
-      const g = TW.grainOf(id);
-      const w = TW.waterOf(id);
-      const initial = TW.initialOf(id, "grain");
-      const delta = S.changes.find(s => s.entityId === id && s.resourceKey === "grain");
-      const recent = S.events.find(e => TW.eventTarget(e) === id && TW.major(e));
-      const states = TW.cityStates(id);
-      const danger = TW.cityDanger(id);
-      const chosen = map && (S.focus === id ||
-        (S.layers.势力 && !TW.coords[S.focus] && (
-          TW.relatedOf(S.focus).some(r => [r.srcId, r.dstId].includes(id)) ||
-          TW.residentsOf(id).some(p => TW.relatedOf(p.entity.id).some(r => r.kind === "隶属" && r.dstId === S.focus))
-        )));
-      const crisisLayer = map && S.layers.资源危机 && danger;
-      const pop = city ? city.population : attrs?.population;
-      const initPop = city?.initialPopulation;
-      const status = city ? (city.status === "abandoned" ? "已废弃" : city.status === "declining" ? "衰败中" : (city.crisisName || "正常")) : "未记录";
-      return `<div data-city="${esc(id)}" class="marker states-${states.map(s => s.key).join("-") || "normal"}
-          ${danger ? "danger" : ""} ${chosen ? "chosen" : ""} ${crisisLayer ? "crisis-marker" : ""}"
-          data-position="${TW.coords[id]?.join(",") || "50,50"}">
-        <button class="pin" data-focus="${esc(id)}">
-          <strong>${id === TW.capital ? "♛ " : ""}${TW.nameOf(id)}</strong>　${esc(attrs?.role || "")}
-          <small>${esc(status)}　·　人口 ${TW.num(pop)}${initPop && pop !== initPop ? `（初 ${TW.num(initPop)}）` : ""}</small>
-          <small>粮 ${TW.num(g?.amount ?? 0)} ${esc(g?.unit || "")}　水 ${TW.num(w?.amount ?? 0)} ${esc(w?.unit || "")}
-            ${delta ? `<b class="${delta.amount < delta.old ? "down" : "up"}">${delta.amount > delta.old ? "+" : ""}${delta.amount - delta.old}</b>` : ""}</small>
-          <small class="risk-line">粮 ${forecastLine(id, "grain")}　水 ${forecastLine(id, "water")}</small>
-          ${initial !== null && g ? `<progress max="${Math.max(initial, g.amount, 1)}" value="${Math.max(0, g.amount)}" title="${TW.noCapacityData}；初始库存 ${initial} ${esc(g.unit)}"></progress>
-            <small class="stock-note">初始 ${initial} · 当前 ${g.amount} · 产 ${TW.num(city?.forecast?.grain?.dailyProduction)} / 耗 ${TW.num(city?.forecast?.grain?.dailyConsumption)}</small>` : ""}
-        </button>
-        ${map && S.layers.人物 ? `<div class="pin-people">${list(TW.residentsOf(id), p =>
-          `<button class="face-button" title="${TW.nameOf(p.entity.id)}" data-person="${esc(p.entity.id)}">${TW.avatar(p.entity.id)}</button>`)}</div>` : ""}
-        ${map && S.layers.事件 && recent ? `<button class="signal" title="${TW.summaryOf(recent)}" data-event="${recent.seq}">✦ ${esc(TW.kinds[recent.kind] || recent.kind)}</button>` : ""}
-      </div>`;
-    });
-  };
-
-  // 首页城市生活状态面板：全部来自后端 cities/metrics 真实字段。
-  TW.cityBoard = function cityBoard() {
-    const cities = S.data?.cities || [];
-    if (!cities.length) return "";
-    return `<div class="city-board">${list(cities, c => {
-      const cls = TW.crisisClass(c.crisisLevel);
+  function crisisPanel() {
+    const cities = (S.data.cities || []).filter(c => c.crisisLevel > 0 || c.status !== "active");
+    if (!cities.length) {
+      return `<div class="calm-note"><i>✦</i><span>三座城市目前运转平稳，暂无危机记录。</span></div>`;
+    }
+    return `<div class="crisis-list">${cities.map(c => {
+      const tone = TW.cityTone(c.entityId);
       const g = c.forecast?.grain || {};
-      const w = c.forecast?.water || {};
-      const popDelta = c.population - c.initialPopulation;
-      const gDelta = g.net ?? 0;
-      return `<button class="city-card ${cls}" data-focus="${esc(c.entityId)}">
-        <span class="city-card-head"><b>${esc(c.name)}</b><i class="tag ${cls}">${esc(c.status === "abandoned" ? "城市废弃" : c.status === "declining" ? "城市衰败" : (c.crisisName || "正常"))}</i></span>
-        <small>人口 ${TW.num(c.population)} <em class="${popDelta < 0 ? "down" : popDelta > 0 ? "up" : ""}">${popDelta > 0 ? "+" : ""}${TW.num(popDelta)}</em> · 稳定 ${TW.pct(c.stabilityBp, 0)}</small>
-        <small>粮 ${TW.num(g.current)}（净 ${gDelta > 0 ? "+" : ""}${TW.num(gDelta)}/日 · ${esc(g.risk || "—")}）　水 ${TW.num(w.current)}（${esc(w.risk || "—")}）</small>
-        <small>产/耗（粮） ${TW.num(g.dailyProduction)} / ${TW.num(g.dailyConsumption)}${c.unmetGrain ? ` · 缺粮 ${c.unmetGrain}` : ""}${c.unmetWater ? ` · 缺水 ${c.unmetWater}` : ""}</small>
+      const label = c.status === "abandoned" ? "城市废弃" : c.status === "declining" ? "衰败中" : (c.crisisName || "危机");
+      return `<button class="crisis-item tone-${tone}" data-city-open="${esc(c.entityId)}">
+        <span class="ci-icon">⚠</span>
+        <span class="ci-body"><b>${esc(c.name)} · ${esc(label)}</b><small>人口 ${TW.num(c.population)} · 粮 ${TW.num(g.current ?? "—")} 石</small></span>
+        <span class="ci-arrow">→</span>
       </button>`;
-    })}</div>`;
-  };
+    }).join("")}</div>`;
+  }
 
-  function feed() {
-    const groups = TW.groupEvents(S.events.filter(e => TW.major(e) || e.kind === "ResourceChanged"));
-    const majorGroups = groups.filter(g => g.items.some(TW.major));
-    const ordered = majorGroups.concat(groups.filter(g => !majorGroups.includes(g)));
-    const shown = S.feedExpanded ? ordered.slice(0, 60) : ordered.slice(0, 8);
-    const body = list(shown, g => {
-      const key = g.items[0].seq;
-      const open = !!S.feedOpen[key];
-      const latest = g.items.at(-1);
-      return `<div class="feed-group">
-        <button class="entry" data-feed="${key}">
-          <small>第 ${g.tick} 日　·　${esc(TW.kinds[g.kind] || g.kind)}${g.items.length > 1 ? ` ×${g.items.length}` : ""}</small>
-          ${TW.summaryOf(latest)}
-          ${g.items.length > 1 ? `<em class="feed-toggle">${open ? "收起原始记录" : `展开 ${g.items.length} 条原始记录`}</em>` : ""}
-        </button>
-        ${open ? `<div class="feed-raw">${list([...g.items].reverse(), TW.entry)}</div>` : ""}
-      </div>`;
-    });
-    const more = ordered.length > shown.length
-      ? `<button class="link" data-action="feed-more">${S.feedExpanded ? "收起较早动态" : `展开更多动态（共 ${ordered.length} 组）`}</button>` : "";
-    return body + more || `<p>尚无历史事件。推进 1 日后，在这里查看王国的首次结算。</p>`;
+  function majorEvents() {
+    const rows = S.events.filter(TW.major).slice(0, 3);
+    if (!rows.length) return `<p class="muted">尚无重大事件。推进时间后，王国的大事会记录在这里。</p>`;
+    return `<div class="obs-events">${rows.map(e => {
+      const cat = TW.eventCategory(e.kind);
+      return `<button class="obs-event" data-event="${e.seq}">
+        <span class="oe-thumb ${TW.eventArt(e.kind)}"><i>${TW.catGlyph[cat]}</i></span>
+        <span class="oe-body">
+          <small>第 ${e.tickNo} 日 · ${esc(TW.kinds[e.kind] || e.kind)}</small>
+          <b>${esc(e.summary || "")}</b>
+        </span>
+      </button>`;
+    }).join("")}</div>`;
+  }
+
+  function peoplePanel() {
+    return `<div class="obs-people">${S.people.map(p => {
+      const pid = p.entity.id;
+      const active = TW.activeActionsOf(pid)[0];
+      const lastEvent = S.events.find(e => e.actorId === pid && TW.major(e));
+      const loc = p.state?.locationId || p.entity.locationId;
+      const line = active
+        ? `<span class="live-line">进行中 · ${esc(TW.actions[active.kind] || active.kind)} ${active.progressBp}%</span>`
+        : lastEvent
+          ? `<span>${esc(lastEvent.summary || "")}</span>`
+          : `<span class="muted">暂无新行动</span>`;
+      return `<button class="obs-person" data-person="${esc(pid)}">
+        ${TW.portrait(pid)}
+        <span class="op-body">
+          <span class="op-top"><b>${esc(p.entity.name)}</b><small>${esc(p.profile.role)} · ${esc(TW.rawName(loc))}</small></span>
+          <span class="op-line">${line}</span>
+        </span>
+      </button>`;
+    }).join("")}</div>`;
   }
 
   TW.home = function home() {
-    const env = S.data.environment || {};
-    const cities = S.data.cities || [];
-    const season = TW.seasons[env.season] || env.season || "—";
-    const crisisCities = cities.filter(c => c.crisisLevel > 0 || c.status !== "active");
-    const motes = list(Array.from({ length: 12 }, () => `<span class="mote"></span>`), x => x);
-    return `<section class="scene world">
-      <div class="plane">
-        <div class="ambient stars" aria-hidden="true"></div>
-        <div class="ambient motes" aria-hidden="true">${motes}</div>
-        <div class="ambient river" aria-hidden="true"></div>
-        ${TW.markers(false)}
-      </div>
-      ${S.tickChanged ? `<div class="time-sweep" aria-hidden="true"></div>` : ""}
-      <div class="title">
-        <label>✦　THE WORLD　 /　V2.2</label>
-        <h1>${esc(S.data.world.name)}</h1>
-        <p>${esc(TW.ofKind("nation")[0]?.attrs?.description || "")}</p>
-        <div class="env-strip">
-          <span class="amber">${esc(season)}季 · 第 ${env.dayIndex ?? S.data.world.tickNo} 日</span>
-          <span class="amber">天气 ${esc(env.weather || "未记录")}　旱情 ${TW.pct(env.droughtBp || 0, 0)}　降雨 ${TW.pct(env.rainfallBp || 0, 0)}</span>
-          ${S.data.world.status === "ended" ? `<span class="amber danger-tag">文明已终结</span>` : ""}
-        </div>
-        ${crisisCities.length ? `<p class="warn">危机中的城市　${list(crisisCities, c => `<button class="link warn-link" data-focus="${esc(c.entityId)}">${esc(c.name)}（${esc(c.crisisName || "异常")}）</button>`)}</p>` : `<p class="live">当前所有城市运转正常</p>`}
-      </div>
-      <div class="world-digest"><small>世界状态摘要　/　依据当前数据</small><p>${esc(TW.stateSummary())}</p></div>
-      <div class="horizon"><small>王国势力　 /　场景与位置为示意</small>${TW.factions()}</div>
-      <a class="explore" href="#map">探索地图　↗</a>
-    </section>
-    <aside><h2>城市生活状态<a href="#map">地图 ↗</a></h2>
-      ${TW.cityBoard()}
-      <h2>世界动态<a href="#timeline">全部 ↗</a></h2>
-      <div class="stream">${feed()}</div>
-      <h2>关键人物<a href="#characters">关系网 ↗</a></h2>
-      ${list(S.people, p => {
-        const active = TW.activeActionsOf(p.entity.id)[0];
-        const action = S.events.find(e => e.actorId === p.entity.id && TW.major(e));
-        const goal = (p.goals || []).find(g => g.status === "active");
-        const loc = p.state?.locationId || p.entity.locationId;
-        return `<button class="actor" data-person="${esc(p.entity.id)}">${TW.avatar(p.entity.id)}
-          <span>${TW.nameOf(p.entity.id)}　<small>${esc(p.profile.role)} · ${TW.nameOf(loc)}${p.state?.status === "displaced" ? " · 流离失所" : ""}</small>
-          <em>${active ? `进行中：${esc(TW.actions[active.kind] || active.kind)} ${active.progressBp}%` : (action ? TW.summaryOf(action) : "目标 · " + esc(goal?.description || "未记录"))}</em>
-          <em>${p.state?.lastFailureReason ? `上次受阻：${esc(TW.reasons[p.state.lastFailureReason] || p.state.lastFailureReason)}` : `策略 · ${esc(p.state?.strategy || "观望")}`}</em></span></button>`;
-      })}
-    </aside>`;
-  };
+    const w = S.data.world;
+    const nation = TW.ofKind("nation")[0];
+    const t = TW.timeInfo();
+    const tactics = TW.ofKind("faction");
+    return `<section class="page world-page">
+      <div class="stage">
+        ${TW.mapHtml("overview")}
+        <aside class="hud-left glass">
+          <div class="eyebrow"><span class="ey-dot"></span>THE WORLD · 世界概览</div>
+          <h1 class="world-name">${esc(w.name)}</h1>
+          <p class="world-era">灰烬纪元 · 连续旱灾的第三年</p>
+          <p class="world-desc">${esc(nation?.attrs?.description || "")}。在旱情与资源的夹缝里，三座城市与四方势力仍在挣扎求存。</p>
+          <div class="env-grid">
+            <div class="env-cell"><small>纪年</small><b>第 ${t.year} 年 · ${t.season}季</b></div>
+            <div class="env-cell"><small>世界日</small><b>第 ${t.tick} 日</b></div>
+            <div class="env-cell"><small>天候</small><b>${esc(t.weather)}</b></div>
+          </div>
+          <div class="env-meters">
+            <div class="env-meter"><span><small>旱情</small><b>${TW.pct(t.droughtBp, 0)}</b></span><i class="meter gold"><u data-v="${TW.clamp(t.droughtBp / 100, 0, 100).toFixed(0)}"></u></i></div>
+            <div class="env-meter"><span><small>降雨</small><b>${TW.pct(t.rainfallBp, 0)}</b></span><i class="meter cyan"><u data-v="${TW.clamp(t.rainfallBp / 100, 0, 100).toFixed(0)}"></u></i></div>
+          </div>
+          <div class="faction-chips">
+            <small>王国势力 · 地图色块为示意范围</small>
+            <div>${tactics.map(f => `<button class="f-chip" data-faction-select="${esc(f.id)}" data-color="${TW.factionColor(f.id)}"><i>${TW.factionGlyph[f.id] || "✦"}</i>${esc(f.name)}</button>`).join("")}</div>
+          </div>
+          <div class="hud-links">
+            <button class="btn-primary" data-goto="map">探索世界地图 →</button>
+            <button class="btn-ghost" data-city-open="${esc(TW.capital)}">进入城市观察</button>
+          </div>
+        </aside>
 
-  TW.factions = function factions() {
-    return `<div class="factions">${list(TW.ofKind("faction"), (f, i) =>
-      `<button data-focus="${esc(f.id)}"><b>${["✧", "◇", "♜", "♛"][i % 4]}</b>${TW.nameOf(f.id)}</button>`)}</div>`;
-  };
+        <aside class="hud-right glass">
+          <header class="panel-head"><span>世界观察</span><i class="live-dot" title="随每次结算实时刷新"></i></header>
+          <section class="obs-sec">
+            <h4>当前危机</h4>
+            ${crisisPanel()}
+          </section>
+          <section class="obs-sec">
+            <h4>重大事件 <button class="link more" data-goto="chronicle">编年史 →</button></h4>
+            ${majorEvents()}
+          </section>
+          <section class="obs-sec">
+            <h4>人物动态 <button class="link more" data-goto="characters">关系网 →</button></h4>
+            ${peoplePanel()}
+          </section>
+          <section class="obs-sec digest">
+            <h4>世界摘要</h4>
+            <p>${esc(TW.overviewDigest())}</p>
+          </section>
+        </aside>
 
-  // 时间过渡是一次性动画，由 update() 检测到 tick 变化后触发。
-  TW.flashTime = function flashTime() {
-    const el = $(".time-sweep");
-    if (el) { el.classList.add("run"); setTimeout(() => el.classList.remove("run"), 1400); }
+        ${S.overviewCity ? TW.cityQuick(S.overviewCity) : ""}
+        ${compassHtml()}
+        <div class="map-hint"><span>◈ 示意世界地图</span>点击城市查看近况，点击人物查看其动向</div>
+      </div>
+    </section>`;
   };
 })();
