@@ -201,6 +201,8 @@ func AshKingdomSeed() SeedData {
 			}},
 			{ID: "rule_goal_generation", Opcode: "GOAL_GENERATION", Priority: 12, Enabled: true, Config: map[string]any{
 				"cooldownTicks": 14,
+				// V2.4-P0：停滞目标重规划。缺这些键时 replanStalledTicks=0，行为与 V2.3 一致。
+				"replanStalledTicks": 30, "replanProgressBp": 3000, "maxActiveGoals": 3,
 				"templates": map[string]any{
 					"build_reserve": map[string]any{
 						"kind": "build_reserve", "enabled": true, "priority": 70, "deadlineTicks": 80,

@@ -564,6 +564,75 @@ func (d *dayRun) updateGoalProgress() {
 	}
 }
 
+// replanStalledGoals 处理长期停滞且当前环境已给出更优方向的目标。
+// 只使用真实世界状态判定：deadline 临近、进度长期偏低、存在更高评分的可用模板。
+// 配置缺失时 replanStalledTicks=0（直接返回），保证旧存档行为与 V2.3 完全一致。
+func (d *dayRun) replanStalledGoals() {
+	st := d.st
+	rule, ok := st.Rules["GOAL_GENERATION"]
+	if !ok || !rule.Enabled || st.World.Status == "ended" {
+		return
+	}
+	window := configInt(rule, "replanStalledTicks", 0)
+	if window <= 0 {
+		return
+	}
+	stallBP := configInt(rule, "replanProgressBp", 3000)
+	templates := configMap(rule, "templates")
+	for _, actorID := range sortedActors(st) {
+		cs := st.Characters[actorID]
+		if cs == nil || cs.Status != "active" {
+			continue
+		}
+		for i := range st.Goals[actorID] {
+			g := &st.Goals[actorID][i]
+			if g.Status != "active" || g.DeadlineTick <= 0 {
+				continue
+			}
+			// 条件 1：deadline 进入重规划窗口，且进度长期偏低
+			if g.DeadlineTick-d.tick > window || g.ProgressBP >= stallBP {
+				continue
+			}
+			// 条件 2：当前环境确实给出了评分更高的其他方向（不为重规划而重规划）
+			bestID, bestCfg, bestScore := "", map[string]any(nil), int64(-1)
+			for id, raw := range templates {
+				if id == g.Kind {
+					continue
+				}
+				cfg := asMap(raw)
+				if cfg == nil || !anyBool(cfg["enabled"], true) {
+					continue
+				}
+				score := goalTemplateScore(st, actorID, st.Cities[cs.LocationID], cfg)
+				if score > bestScore {
+					bestID, bestCfg, bestScore = id, cfg, score
+				}
+			}
+			if bestCfg == nil || bestScore <= mapIntValue(asMap(templates[g.Kind]), "priority", 0) {
+				continue
+			}
+			before := g.Status
+			g.Status = "replanned"
+			g.UpdatedTick = d.tick
+			g.Reason = "stalled_and_environment_changed"
+			d.touchGoal(g.ID)
+			d.emit(eventSpec{
+				TickNo: d.tick, ActorID: actorID, Kind: "GoalUpdated", Class: "Canon", Level: "important",
+				GoalID: g.ID, Trigger: "stalled_replan", CauseIdx: d.dailyIdx,
+				StateBefore: map[string]any{"status": before, "progressBp": g.ProgressBP},
+				StateAfter:  map[string]any{"status": g.Status, "progressBp": g.ProgressBP},
+				Summary: fmt.Sprintf("%s 重新规划目标「%s」：进度停滞且出现更贴合当前处境的方向（%s）",
+					actorName(st, actorID), g.Description, mapStringValue(bestCfg, "description", bestID)),
+				Payload: map[string]any{
+					"goalId": g.ID, "ownerId": actorID, "status": g.Status, "previousStatus": before,
+					"reason": "stalled_replan", "progressBp": g.ProgressBP, "deadlineTick": g.DeadlineTick,
+					"replacementKind": bestID,
+				},
+			})
+		}
+	}
+}
+
 // reevaluateGoals 在目标耗尽或需求显著变化时产生新目标。每个目标模板都带真实完成条件与冷却。
 func (d *dayRun) reevaluateGoals() {
 	st := d.st
@@ -587,7 +656,12 @@ func (d *dayRun) reevaluateGoals() {
 				active++
 			}
 		}
+		maxActive := configInt(rule, "maxActiveGoals", 0)
 		if active > 0 || d.tick-cs.LastGoalTick < cooldown {
+			continue
+		}
+		// 上限只约束并行 active 目标数；历史 completed/failed 目标是记录，不应阻止新目标。
+		if maxActive > 0 && int64(active) >= maxActive {
 			continue
 		}
 		if cs.Needs.SecurityBP < 5000 && cs.Needs.SocialBP < 5000 && cs.Needs.PurposeBP < 5000 && cs.Needs.WealthBP < 5000 {

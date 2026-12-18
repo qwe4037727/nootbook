@@ -1443,6 +1443,7 @@ func (e *Engine) simulateDay(ctx context.Context, d *dayRun, issuer string, mode
 		}
 		d.proposals = append(d.proposals, record)
 	}
+	d.replanStalledGoals()
 	d.reevaluateGoals()
 	d.expireGoals()
 	return executed, rejected, degraded
