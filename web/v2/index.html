@@ -6,7 +6,20 @@
 <title>THE WORLD · V2.3 · 灰烬王国</title>
 <link rel="stylesheet" href="/v2/theme.css">
 <script defer src="/v2/api.js"></script>
+<!-- V2.4-P1 世界空间基础设施（core）：先于业务脚本加载，不改任何现有渲染路径 -->
+<script defer src="/v2/core/worldConfig.js"></script>
+<script defer src="/v2/core/coord.js"></script>
+<script defer src="/v2/core/terrainModel.js"></script>
+<script defer src="/v2/core/worldSnapshot.js"></script>
+<script defer src="/v2/core/sceneGraph.js"></script>
+<script defer src="/v2/core/projection.js"></script>
+<script defer src="/v2/core/camera.js"></script>
+<script defer src="/v2/core/interaction.js"></script>
+<script defer src="/v2/core/rendererContract.js"></script>
+<script defer src="/v2/core/assetRegistry.js"></script>
+<script defer src="/v2/renderers/svg25d/index.js"></script>
 <script defer src="/v2/state.js"></script>
+<script defer src="/v2/core/bootstrap.js"></script>
 <script defer src="/v2/mapstage.js"></script>
 <script defer src="/v2/components.js"></script>
 <script defer src="/v2/world.js"></script>
