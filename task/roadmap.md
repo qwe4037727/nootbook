@@ -1,5 +1,7 @@
 # 从当前状态到最终目标：阶段路线图
 
+> 本文保留小说续写的历史开发计划及验收记录。人生模拟的阶段与验收见[实现路线](life-simulation-roadmap.md)。
+
 > 目的：把「现在在哪」到「小说续写终态」之间的每一阶段、进入条件、退出判据、明确不做的事一次性列清，作为排序与取舍的唯一基准。
 > 依据：[详设.md](../详设.md)（总详设）｜[memory_model_spec.md](../docs/memory_model_spec.md) V1.2 冻结｜[features.md](../docs/features.md) F1–F23｜[acceptance.md](../docs/acceptance.md) U1–U35｜[iter2-详设.md](iter2-详设.md)｜[iter3-详设.md](iter3-%E8%AF%A6%E8%AE%BE.md)。
 > 生成：2026-10-23。本文件不含实现承诺，只含阶段与判据；每阶段开工前另出实施级详设。
